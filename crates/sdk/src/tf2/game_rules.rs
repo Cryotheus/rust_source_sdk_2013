@@ -598,9 +598,8 @@ pub enum GameRulesVtableError {
 	InvalidImage,
 
 	/// The game module's run-time type information has no unique primary
-	/// vtable of `CTFGameRules` with a function at `CleanUpMap`'s slot, or, on
-	/// Linux, the module's symbols name another function there.
-	#[error("the game module has no unique vtable of `CTFGameRules`")]
+	/// vtable of `CTFGameRules` matching the expected retail layout.
+	#[error("the game module has no unique vtable of `CTFGameRules` with the expected layout")]
 	NotFound,
 }
 

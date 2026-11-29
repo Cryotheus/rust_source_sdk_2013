@@ -334,17 +334,15 @@ impl World {
 
 	/// Makes the fake TF2 rules start with `vtable`, as a `CTFGameRules` starts
 	/// with its primary vtable.
-	pub fn set_vtable(&self, vtable: &'static sys::CTFGameRules__bindgen_vtable) {
-		let slot = self
-			.rules
-			.cast::<*const sys::CTFGameRules__bindgen_vtable>();
+	pub fn set_vtable(&self, vtable: &'static [*const ()]) {
+		let slot = self.rules.cast::<*const *const ()>();
 
 		// The allocator aligns the leaked rules for any pointer.
 		assert!(slot.is_aligned());
 
 		// SAFETY: The rules are leaked, aligned for a pointer, as checked, and
 		// their first 8 bytes hold no variable.
-		unsafe { slot.write(vtable) };
+		unsafe { slot.write(vtable.as_ptr()) };
 	}
 
 	/// The `m_fStateFlags` of the proxy entity's edict.

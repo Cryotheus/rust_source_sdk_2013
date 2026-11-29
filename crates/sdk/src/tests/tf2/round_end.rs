@@ -9,7 +9,7 @@ use crate::test_support::tf2::game_rules::round_rules_proxy;
 use crate::test_support::tf2::game_rules::{FLAGS, KOTH_TIMERS, ROUND_STATE, World};
 use crate::tf2::game_mode::Holiday;
 use sdk_raw::entities::NUM_SERIAL_NUM_SHIFT_BITS;
-use sdk_raw::test_support::{mock_vtable, unexpected_call};
+use sdk_raw::test_support::unexpected_call;
 use sdk_raw::tf2::game_mode::HOLIDAY_HALLOWEEN;
 use sdk_raw::tf2::game_rules::{GR_STATE_RND_RUNNING, GR_STATE_TEAM_WIN};
 
@@ -228,18 +228,12 @@ fn rules_with_vtable(
 
 	let world = World::new(Some(round_rules_proxy));
 
-	// SAFETY: The vtable holds only function pointers, `unexpected_call` aborts
-	// whichever slot reaches it, and the patch only writes slots of the vtable
-	// being built.
-	let vtable = unsafe {
-		mock_vtable::<sys::CTFGameRules__bindgen_vtable>(unexpected_call as *const (), |vtable| {
-			(&raw mut (*vtable).CTFGameRules_IsHolidayActive).write(is_holiday_active);
-			(&raw mut (*vtable).CTFGameRules_SetStalemate).write(set_stalemate);
-			(&raw mut (*vtable).CTFGameRules_SetWinningTeam).write(set_winning_team);
-		})
-	};
+	let mut vtable = [unexpected_call as *const (); raw::SET_STALEMATE_SLOT + 1];
+	vtable[raw::IS_HOLIDAY_ACTIVE_SLOT] = is_holiday_active as *const ();
+	vtable[raw::SET_STALEMATE_SLOT] = set_stalemate as *const ();
+	vtable[raw::SET_WINNING_TEAM_SLOT] = set_winning_team as *const ();
 
-	world.set_vtable(Box::leak(vtable));
+	world.set_vtable(Box::leak(Box::new(vtable)));
 	world.put_int(true, ROUND_STATE, GR_STATE_RND_RUNNING);
 	CALLS.take();
 

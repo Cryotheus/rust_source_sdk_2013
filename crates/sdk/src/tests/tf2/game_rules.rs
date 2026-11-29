@@ -19,7 +19,8 @@ use sdk_raw::edicts::{FL_EDICT_CHANGED, FL_FULL_EDICT_CHANGED};
 use sdk_raw::entities::EFL_KILLME;
 use sdk_raw::entities::datamap::FTYPEDESC_INPUT;
 use sdk_raw::test_support::entities::data_map;
-use sdk_raw::test_support::{mock_vtable, unexpected_call};
+use sdk_raw::test_support::unexpected_call;
+use sdk_raw::tf2::game_rules::CAN_HAVE_AMMO_SLOT;
 use sdk_raw::tf2::scoreboard::{TF_TEAM_BLUE, TF_TEAM_RED};
 use std::cell::Cell;
 use std::ffi::c_int;
@@ -49,16 +50,10 @@ fn ammo_room_is_asked_of_the_game_rules() {
 	let rules = GameRules::get(server).unwrap();
 	let player = TfPlayer::new(server, player.entity()).unwrap();
 
-	// SAFETY: The vtable holds only function pointers, `unexpected_call` aborts
-	// whichever slot reaches it, and the patch only writes a slot of the vtable
-	// being built.
-	let vtable = unsafe {
-		mock_vtable::<sys::CTFGameRules__bindgen_vtable>(unexpected_call as *const (), |vtable| {
-			(&raw mut (*vtable).CTFGameRules_CanHaveAmmo).write(can_have_ammo);
-		})
-	};
+	let mut vtable = [unexpected_call as *const (); CAN_HAVE_AMMO_SLOT + 1];
+	vtable[CAN_HAVE_AMMO_SLOT] = can_have_ammo as *const ();
 
-	world.set_vtable(Box::leak(vtable));
+	world.set_vtable(Box::leak(Box::new(vtable)));
 
 	assert!(rules.can_have_ammo(player, AmmoType::Metal));
 	assert_eq!(

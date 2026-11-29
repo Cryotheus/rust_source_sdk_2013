@@ -2,22 +2,24 @@
 //! the methods that clean up the map and decide what it keeps, end and set up
 //! rounds, and decide whether a player is ready to play, captures, holidays,
 //! how the teams are balanced, switched and scrambled, and players' damage,
-//! taken from the generated bindings, with calls of some; the round states of
-//! `gamerules_roundstate_t`, the team roles and the stalemate reasons; and the
-//! search for the game rules' vtable.
+//! derived from the generated bindings and adjusted for the retail vtable.
+//! Also includes the round states of `gamerules_roundstate_t`, the team roles,
+//! the stalemate reasons, and the search for the game rules' vtable.
 
 #[cfg(test)]
 #[path = "../tests/tf2/game_rules.rs"]
 mod tests;
 
-use crate::abi::CppDestructors;
 use crate::interfaces::CreateInterfaceFn;
+#[cfg(target_os = "windows")]
+use crate::util::{relative, word_at};
 
 #[cfg(target_os = "linux")]
 use crate::util::elf::LoadedElf;
 
+use crate::util::vtable::vtable_pointer;
 use crate::util::{self, Image};
-use crate::{vcall, vtable_slot};
+use crate::vtable_slot;
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr::NonNull;
 
@@ -171,44 +173,53 @@ pub type ShouldSwitchTeamsFn = unsafe extern "C" fn(this: *mut c_void) -> bool;
 pub type TeamMayCapturePointFn =
 	unsafe extern "C" fn(this: *mut c_void, team: c_int, point: c_int) -> bool;
 
-// The generated slots match those found before `CTFGameRules` was generated.
-// `CleanUpMap` is slot 231 of TF2's 64-bit Windows `server.dll`, whose
-// `CTFGameRules` vtable, found through its run-time type information, holds
-// there the function that removes every player's conditions and then calls
-// the base class's, the only function referencing
-// `"CleanUpMap\n===============\n"`, which it prints under
-// `mp_showcleanedupents`. On Linux it is 233, the slot of the function the
-// unstripped `server_srv.so` names `CTFGameRules::CleanUpMap`, which the
-// search still requires. Up to slot 190, Linux is one past Windows, for the
-// Itanium ABI's second destructor; from there on it is two past, because the
-// Itanium ABI also gives `FireGameEvent`, which overrides a method of the
-// secondary base `IGameEventListener2`, a slot of the primary vtable.
-//
-// The 64-bit gamedata of public SourceMod plugins agrees for other methods:
-// `IsHolidayActive` at 139 and 140, and `RoundRespawn` at 230 and 232.
-// `CTeamplayRoundBasedRules` declares `BHavePlayers` right before
-// `RoundRespawn`, so it is the slot before.
+// Retail TF2 build 11278981 inserted GetNetPropDataMap into CTFGameRules'
+// primary vtable. The public headers still describe the earlier layout.
+// The Windows RTTI table and the Linux table's relocations show the insertion
+// at slots 40 and 41 respectively, ahead of every method used here.
+macro_rules! retail_slot {
+	($method:ident) => {{
+		let header_slot = vtable_slot!(sys::CTFGameRules__bindgen_vtable, $method);
+		assert!(header_slot >= NETPROP_DATA_MAP_SLOT);
+		header_slot + 1
+	}};
+}
+
 const _: () = {
+	assert!(CAN_HAVE_AMMO_SLOT == 99);
 	assert!(
 		HAVE_PLAYERS_SLOT
 			== cfg_select! {
-				target_os = "windows" => 229,
-				target_os = "linux" => 231,
+				target_os = "windows" => 230,
+				target_os = "linux" => 232,
 			}
 	);
 	assert!(
 		CLEAN_UP_MAP_SLOT
 			== cfg_select! {
+				target_os = "windows" => 232,
+				target_os = "linux" => 234,
+			}
+	);
+	assert!(
+		IS_HOLIDAY_ACTIVE_SLOT
+			== cfg_select! {
+				target_os = "windows" => 140,
+				target_os = "linux" => 141,
+			}
+	);
+	assert!(
+		retail_slot!(CTFGameRules_RoundRespawn)
+			== cfg_select! {
 				target_os = "windows" => 231,
 				target_os = "linux" => 233,
 			}
 	);
-	assert!(IS_HOLIDAY_ACTIVE_SLOT == 138 + CppDestructors::VTABLE_SLOTS);
 	assert!(
-		vtable_slot!(sys::CTFGameRules__bindgen_vtable, CTFGameRules_RoundRespawn)
+		SHOULD_CREATE_ENTITY_SLOT
 			== cfg_select! {
-				target_os = "windows" => 230,
-				target_os = "linux" => 232,
+				target_os = "windows" => 192,
+				target_os = "linux" => 194,
 			}
 	);
 };
@@ -325,27 +336,28 @@ const _: fn(&sys::CTFGameRules__bindgen_vtable) -> unsafe extern "C" fn(*mut sys
 /// primary vtable, from the generated binding, which names the overload
 /// taking an ammo name `CanHaveAmmo1`.
 #[doc(alias("CanHaveAmmo"))]
-pub const CAN_HAVE_AMMO_SLOT: usize =
-	vtable_slot!(sys::CTFGameRules__bindgen_vtable, CTFGameRules_CanHaveAmmo);
+pub const CAN_HAVE_AMMO_SLOT: usize = retail_slot!(CTFGameRules_CanHaveAmmo);
 
 /// The slot of `CleanUpMap` in `CTFGameRules`' primary vtable, from the
 /// generated binding.
 #[doc(alias("CleanUpMap"))]
-pub const CLEAN_UP_MAP_SLOT: usize =
-	vtable_slot!(sys::CTFGameRules__bindgen_vtable, CTFGameRules_CleanUpMap);
+pub const CLEAN_UP_MAP_SLOT: usize = retail_slot!(CTFGameRules_CleanUpMap);
 
 /// The mangled symbol of `CTFGameRules::CleanUpMap()`, whose function
 /// [`CLEAN_UP_MAP_SLOT`] must hold on Linux.
 #[cfg(target_os = "linux")]
 const CLEAN_UP_MAP_SYMBOL: &[u8] = b"_ZN12CTFGameRules10CleanUpMapEv";
 
+/// Where retail TF2 inserted `GetNetPropDataMap` into the game rules' vtable.
+const NETPROP_DATA_MAP_SLOT: usize = cfg_select! {
+	target_os = "windows" => 40,
+	target_os = "linux" => 41,
+};
+
 /// The slot of `FlagsMayBeCapped` in `CTFGameRules`' primary vtable, from the
 /// generated binding.
 #[doc(alias("FlagsMayBeCapped"))]
-pub const FLAGS_MAY_BE_CAPPED_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_FlagsMayBeCapped
-);
+pub const FLAGS_MAY_BE_CAPPED_SLOT: usize = retail_slot!(CTFGameRules_FlagsMayBeCapped);
 
 /// The name of TF2's game rules class in its run-time type information.
 pub const GAME_RULES_CLASS: &str = "CTFGameRules";
@@ -388,118 +400,78 @@ pub const GR_STATE_TEAM_WIN: c_int = 5;
 /// The slot of `BHavePlayers` in `CTFGameRules`' primary vtable, from the
 /// generated binding.
 #[doc(alias("BHavePlayers"))]
-pub const HAVE_PLAYERS_SLOT: usize =
-	vtable_slot!(sys::CTFGameRules__bindgen_vtable, CTFGameRules_BHavePlayers);
+pub const HAVE_PLAYERS_SLOT: usize = retail_slot!(CTFGameRules_BHavePlayers);
 
 /// The slot of `IsHolidayActive` in `CTFGameRules`' primary vtable, from the
 /// generated binding.
 #[doc(alias("IsHolidayActive"))]
-pub const IS_HOLIDAY_ACTIVE_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_IsHolidayActive
-);
+pub const IS_HOLIDAY_ACTIVE_SLOT: usize = retail_slot!(CTFGameRules_IsHolidayActive);
 
 /// The slot of `FPlayerCanTakeDamage` in `CTFGameRules`' primary vtable,
 /// from the generated binding.
 #[doc(alias("FPlayerCanTakeDamage"))]
-pub const PLAYER_CAN_TAKE_DAMAGE_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_FPlayerCanTakeDamage
-);
+pub const PLAYER_CAN_TAKE_DAMAGE_SLOT: usize = retail_slot!(CTFGameRules_FPlayerCanTakeDamage);
 
 /// The slot of `PlayerMayBlockPoint` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("PlayerMayBlockPoint"))]
-pub const PLAYER_MAY_BLOCK_POINT_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_PlayerMayBlockPoint
-);
+pub const PLAYER_MAY_BLOCK_POINT_SLOT: usize = retail_slot!(CTFGameRules_PlayerMayBlockPoint);
 
 /// The slot of `PlayerMayCapturePoint` in `CTFGameRules`' primary vtable,
 /// from the generated binding.
 #[doc(alias("PlayerMayCapturePoint"))]
-pub const PLAYER_MAY_CAPTURE_POINT_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_PlayerMayCapturePoint
-);
+pub const PLAYER_MAY_CAPTURE_POINT_SLOT: usize = retail_slot!(CTFGameRules_PlayerMayCapturePoint);
 
 /// The slot of `PointsMayBeCaptured` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("PointsMayBeCaptured"))]
-pub const POINTS_MAY_BE_CAPTURED_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_PointsMayBeCaptured
-);
+pub const POINTS_MAY_BE_CAPTURED_SLOT: usize = retail_slot!(CTFGameRules_PointsMayBeCaptured);
 
 /// The slot of `RoundCleanupShouldIgnore` in `CTFGameRules`' primary vtable,
 /// from the generated binding.
 #[doc(alias("RoundCleanupShouldIgnore"))]
-pub const ROUND_CLEANUP_SHOULD_IGNORE_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_RoundCleanupShouldIgnore
-);
+pub const ROUND_CLEANUP_SHOULD_IGNORE_SLOT: usize =
+	retail_slot!(CTFGameRules_RoundCleanupShouldIgnore);
 
 /// The slot of `SetStalemate` in `CTFGameRules`' primary vtable, from the
 /// generated binding.
 #[doc(alias("SetStalemate"))]
-pub const SET_STALEMATE_SLOT: usize =
-	vtable_slot!(sys::CTFGameRules__bindgen_vtable, CTFGameRules_SetStalemate);
+pub const SET_STALEMATE_SLOT: usize = retail_slot!(CTFGameRules_SetStalemate);
 
 /// The slot of `SetWinningTeam` in `CTFGameRules`' primary vtable, from the
 /// generated binding.
 #[doc(alias("SetWinningTeam"))]
-pub const SET_WINNING_TEAM_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_SetWinningTeam
-);
+pub const SET_WINNING_TEAM_SLOT: usize = retail_slot!(CTFGameRules_SetWinningTeam);
 
 /// The slot of `SetupOnRoundRunning` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("SetupOnRoundRunning"))]
-pub const SETUP_ON_ROUND_RUNNING_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_SetupOnRoundRunning
-);
+pub const SETUP_ON_ROUND_RUNNING_SLOT: usize = retail_slot!(CTFGameRules_SetupOnRoundRunning);
 
 /// The slot of `SetupOnRoundStart` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("SetupOnRoundStart"))]
-pub const SETUP_ON_ROUND_START_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_SetupOnRoundStart
-);
+pub const SETUP_ON_ROUND_START_SLOT: usize = retail_slot!(CTFGameRules_SetupOnRoundStart);
 
 /// The slot of `ShouldBalanceTeams` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("ShouldBalanceTeams"))]
-pub const SHOULD_BALANCE_TEAMS_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_ShouldBalanceTeams
-);
+pub const SHOULD_BALANCE_TEAMS_SLOT: usize = retail_slot!(CTFGameRules_ShouldBalanceTeams);
 
 /// The slot of `ShouldCreateEntity` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("ShouldCreateEntity"))]
-pub const SHOULD_CREATE_ENTITY_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_ShouldCreateEntity
-);
+pub const SHOULD_CREATE_ENTITY_SLOT: usize = retail_slot!(CTFGameRules_ShouldCreateEntity);
 
 /// The slot of `ShouldScrambleTeams` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("ShouldScrambleTeams"))]
-pub const SHOULD_SCRAMBLE_TEAMS_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_ShouldScrambleTeams
-);
+pub const SHOULD_SCRAMBLE_TEAMS_SLOT: usize = retail_slot!(CTFGameRules_ShouldScrambleTeams);
 
 /// The slot of `ShouldSwitchTeams` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("ShouldSwitchTeams"))]
-pub const SHOULD_SWITCH_TEAMS_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_ShouldSwitchTeams
-);
+pub const SHOULD_SWITCH_TEAMS_SLOT: usize = retail_slot!(CTFGameRules_ShouldSwitchTeams);
 
 /// `STALEMATE_JOIN_MID` from `game/shared/teamplayroundbased_gamerules.h`: a
 /// stalemate because players joined mid-round.
@@ -515,10 +487,7 @@ pub const STALEMATE_TIMER: c_int = 1;
 /// The slot of `TeamMayCapturePoint` in `CTFGameRules`' primary vtable, from
 /// the generated binding.
 #[doc(alias("TeamMayCapturePoint"))]
-pub const TEAM_MAY_CAPTURE_POINT_SLOT: usize = vtable_slot!(
-	sys::CTFGameRules__bindgen_vtable,
-	CTFGameRules_TeamMayCapturePoint
-);
+pub const TEAM_MAY_CAPTURE_POINT_SLOT: usize = retail_slot!(CTFGameRules_TeamMayCapturePoint);
 
 /// `TEAM_ROLE_ATTACKERS`: a team attacking the objectives.
 pub const TEAM_ROLE_ATTACKERS: c_int = 2;
@@ -534,25 +503,28 @@ pub const TEAM_ROLE_NONE: c_int = 0;
 /// of the ammo type `ammo_type`, an index of `m_iAmmo`, than their max, as
 /// their class and items make it (`CTFPlayer::GetMaxAmmo`).
 ///
-/// The method is called through the generated vtable, at
-/// [`CAN_HAVE_AMMO_SLOT`].
+/// The method is called at [`CAN_HAVE_AMMO_SLOT`].
 ///
 /// # Safety
 ///
-/// `rules` must point to TF2's live game rules, a `CTFGameRules`, `player` to
-/// a live `CTFPlayer`, and the call must be made on the server's main thread.
+/// `rules` must point to live TF2 game rules with the retail vtable layout
+/// described by this module, `player` to a live `CTFPlayer`, and the call must
+/// be made on the server's main thread.
 #[doc(alias("CanHaveAmmo"))]
 pub unsafe fn can_have_ammo(
 	rules: NonNull<c_void>,
 	player: NonNull<sys::CBaseCombatCharacter>,
 	ammo_type: c_int,
 ) -> bool {
-	let rules = rules.as_ptr().cast::<sys::CTFGameRules>();
+	let rules = rules.as_ptr();
 
-	// SAFETY: As the caller promises; the game rules' primary vtable is TF2's
-	// `CTFGameRules` vtable, as generated.
+	// SAFETY: The caller promises a live CTFGameRules, whose primary vtable
+	// holds CanHaveAmmoFn at CAN_HAVE_AMMO_SLOT.
 	unsafe {
-		vcall!(rules as sys::CTFGameRules__bindgen_vtable => CTFGameRules_CanHaveAmmo(player.as_ptr(), ammo_type))
+		let method = vtable_pointer::<CanHaveAmmoFn>(rules)
+			.add(CAN_HAVE_AMMO_SLOT)
+			.read();
+		method(rules, player.as_ptr(), ammo_type)
 	}
 }
 
@@ -561,8 +533,10 @@ pub unsafe fn can_have_ammo(
 /// information of the module whose `CreateInterface` export is `factory`,
 /// such as the game server module. On Linux, the entry must also be the
 /// function the module's symbols name `CTFGameRules::CleanUpMap`, according
-/// to the file's relocation before any hook replaced the live slot. Returns
-/// `Ok(None)` if there is no such table, or more than one.
+/// to the file's relocation before any hook replaced the live slot.
+/// On Windows, the table must have `CTFGameRules::GetNetPropDataMap` at the
+/// slot that distinguishes the retail layout from the public headers.
+/// Returns `Ok(None)` if there is no such table, or more than one.
 ///
 /// The address is metadata from a snapshot of the module: it does not keep
 /// the module loaded, and the table is the class's only while the module
@@ -583,6 +557,11 @@ pub unsafe fn find_game_rules_vtable(
 		return Ok(None);
 	};
 
+	#[cfg(target_os = "windows")]
+	if windows_netprop_data_map(&image, vtable).is_none() {
+		return Ok(None);
+	}
+
 	#[cfg(target_os = "linux")]
 	{
 		let entry = CLEAN_UP_MAP_SLOT
@@ -602,25 +581,49 @@ pub unsafe fn find_game_rules_vtable(
 	Ok(NonNull::new(vtable as *mut *mut c_void))
 }
 
+/// Checks the Windows retail-only slot without examining the bodies of
+/// methods that other plugins may already have hooked.
+#[cfg(target_os = "windows")]
+fn windows_netprop_data_map(image: &Image, vtable: usize) -> Option<()> {
+	let entry = vtable.checked_add(NETPROP_DATA_MAP_SLOT * size_of::<usize>())?;
+	let getter = word_at(image.read(entry, size_of::<usize>())?, 0)?;
+	let code = image.read(getter, 8)?;
+
+	// GetNetPropDataMap is `lea rax, [rip + disp32]; ret` and returns the
+	// address of a datamap whose class name is CTFGameRules.
+	if !image.executable(getter) || code[..3] != [0x48, 0x8d, 0x05] || code[7] != 0xc3 {
+		return None;
+	}
+
+	let map = relative(getter, code, 3)?;
+	let class = map.checked_add(std::mem::offset_of!(sys::datamap_t, dataClassName))?;
+	let name = word_at(image.read(class, size_of::<usize>())?, 0)?;
+	let expected = c"CTFGameRules".to_bytes_with_nul();
+	(image.read(name, expected.len())? == expected).then_some(())
+}
+
 /// Calls `CTFGameRules::IsHolidayActive`, which tells whether the `EHoliday`
 /// is active, as `tf_forced_holiday`, the date and the level's holiday make
 /// it, and as hooks of the method decide.
 ///
-/// The method is called through the generated vtable, at
-/// [`IS_HOLIDAY_ACTIVE_SLOT`].
+/// The method is called at [`IS_HOLIDAY_ACTIVE_SLOT`].
 ///
 /// # Safety
 ///
-/// `rules` must point to TF2's live game rules, a `CTFGameRules`, and the call
-/// must be made on the server's main thread.
+/// `rules` must point to live TF2 game rules with the retail vtable layout
+/// described by this module, and the call must be made on the server's main
+/// thread.
 #[doc(alias("IsHolidayActive"))]
 pub unsafe fn is_holiday_active(rules: NonNull<c_void>, holiday: c_int) -> bool {
-	let rules = rules.as_ptr().cast::<sys::CTFGameRules>().cast_const();
+	let rules = rules.as_ptr();
 
-	// SAFETY: As the caller promises; the game rules' primary vtable is TF2's
-	// `CTFGameRules` vtable, as generated.
+	// SAFETY: The caller promises a live CTFGameRules, whose primary vtable
+	// holds IsHolidayActiveFn at IS_HOLIDAY_ACTIVE_SLOT.
 	unsafe {
-		vcall!(rules as sys::CTFGameRules__bindgen_vtable => CTFGameRules_IsHolidayActive(holiday))
+		let method = vtable_pointer::<IsHolidayActiveFn>(rules)
+			.add(IS_HOLIDAY_ACTIVE_SLOT)
+			.read();
+		method(rules, holiday)
 	}
 }
 
@@ -629,13 +632,13 @@ pub unsafe fn is_holiday_active(rules: NonNull<c_void>, holiday: c_int) -> bool 
 /// `mp_stalemate_enable` is off, unless the round is already a stalemate, or a
 /// tournament has not started.
 ///
-/// The method is called through the generated vtable, at
-/// [`SET_STALEMATE_SLOT`].
+/// The method is called at [`SET_STALEMATE_SLOT`].
 ///
 /// # Safety
 ///
-/// - `rules` must point to TF2's live game rules, a `CTFGameRules`, and the
-///   call must be made on the server's main thread.
+/// - `rules` must point to live TF2 game rules with the retail vtable layout
+///   described by this module, and the call must be made on the server's main
+///   thread.
 /// - Everything the method runs, such as the `teamplay_round_stalemate`
 ///   event's listeners, must free entities only through deferred deletion.
 #[doc(alias("SetStalemate"))]
@@ -645,11 +648,15 @@ pub unsafe fn set_stalemate(
 	force_map_reset: bool,
 	switch_teams: bool,
 ) {
-	let rules = rules.as_ptr().cast::<sys::CTFGameRules>();
+	let rules = rules.as_ptr();
 
-	// SAFETY: As for `is_holiday_active`, and the caller promises the rest.
+	// SAFETY: The caller promises a live CTFGameRules, whose primary vtable
+	// holds SetStalemateFn at SET_STALEMATE_SLOT, and the rest above.
 	unsafe {
-		vcall!(rules as sys::CTFGameRules__bindgen_vtable => CTFGameRules_SetStalemate(reason, force_map_reset, switch_teams))
+		let method = vtable_pointer::<SetStalemateFn>(rules)
+			.add(SET_STALEMATE_SLOT)
+			.read();
+		method(rules, reason, force_map_reset, switch_teams)
 	}
 }
 
@@ -663,13 +670,13 @@ pub unsafe fn set_stalemate(
 /// class refuse a team that is neither `TEAM_UNASSIGNED` nor a playing team,
 /// a round a team already won, and any win during commentary.
 ///
-/// The method is called through the generated vtable, at
-/// [`SET_WINNING_TEAM_SLOT`].
+/// The method is called at [`SET_WINNING_TEAM_SLOT`].
 ///
 /// # Safety
 ///
-/// - `rules` must point to TF2's live game rules, a `CTFGameRules`, and the
-///   call must be made on the server's main thread.
+/// - `rules` must point to live TF2 game rules with the retail vtable layout
+///   described by this module, and the call must be made on the server's main
+///   thread.
 /// - On a King of the Hill level, both teams' King of the Hill timers must
 ///   exist, as the level's `tf_logic_koth` makes them: the method reads them
 ///   without checking.
@@ -685,17 +692,22 @@ pub unsafe fn set_winning_team(
 	dont_add_score: bool,
 	final_round: bool,
 ) {
-	let rules = rules.as_ptr().cast::<sys::CTFGameRules>();
+	let rules = rules.as_ptr();
 
-	// SAFETY: As for `is_holiday_active`, and the caller promises the rest.
+	// SAFETY: The caller promises a live CTFGameRules, whose primary vtable
+	// holds SetWinningTeamFn at SET_WINNING_TEAM_SLOT, and the rest above.
 	unsafe {
-		vcall!(rules as sys::CTFGameRules__bindgen_vtable => CTFGameRules_SetWinningTeam(
+		let method = vtable_pointer::<SetWinningTeamFn>(rules)
+			.add(SET_WINNING_TEAM_SLOT)
+			.read();
+		method(
+			rules,
 			team,
 			reason,
 			force_map_reset,
 			switch_teams,
 			dont_add_score,
 			final_round,
-		))
+		)
 	}
 }

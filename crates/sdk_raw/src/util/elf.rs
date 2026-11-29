@@ -118,7 +118,7 @@ impl<'a> Elf<'a> {
 	/// `address`. Other relocation kinds, duplicates and malformed tables are
 	/// refused.
 	#[cfg(target_os = "linux")]
-	fn relative_relocation(&self, address: usize) -> Option<usize> {
+	pub(crate) fn relative_relocation(&self, address: usize) -> Option<usize> {
 		let mut found = None;
 		for header in &self.headers {
 			if u32_at(header, 4)? != 4 {

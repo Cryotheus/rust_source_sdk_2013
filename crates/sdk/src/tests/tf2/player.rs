@@ -28,6 +28,7 @@ use sdk_raw::entities::{EFL_KILLME, GET_DATA_DESC_MAP_SLOT, NUM_NETWORKED_EHANDL
 use sdk_raw::test_support::edicts::mock_edict;
 use sdk_raw::test_support::entities::{data_map, field};
 use sdk_raw::test_support::{mock_vtable, unexpected_call};
+use sdk_raw::tf2::game_rules::CAN_HAVE_AMMO_SLOT;
 use sdk_raw::tf2::script_binding::{FLOAT, QANGLE, STRING, VECTOR, float};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char, c_void};
@@ -911,16 +912,10 @@ fn max_reserves_are_the_lowest_counts_without_room() {
 	let server = mock_server(&scope);
 	let player = entity(world.player);
 
-	// SAFETY: The vtable holds only function pointers, `unexpected_call` aborts
-	// whichever slot reaches it, and the patch only writes a slot of the vtable
-	// being built.
-	let vtable = unsafe {
-		mock_vtable::<sys::CTFGameRules__bindgen_vtable>(unexpected_call as *const (), |vtable| {
-			(&raw mut (*vtable).CTFGameRules_CanHaveAmmo).write(can_have_ammo);
-		})
-	};
+	let mut vtable = [unexpected_call as *const (); CAN_HAVE_AMMO_SLOT + 1];
+	vtable[CAN_HAVE_AMMO_SLOT] = can_have_ammo as *const ();
 
-	rules.set_vtable(Box::leak(vtable));
+	rules.set_vtable(Box::leak(Box::new(vtable)));
 
 	// A max below none reads as none.
 	assert_eq!(
