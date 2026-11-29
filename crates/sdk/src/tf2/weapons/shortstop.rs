@@ -4,7 +4,7 @@ use super::Weapon;
 
 use crate::raw::{
 	tf2::virtuals::ITEM_POST_FRAME_SLOT,
-	util::{Image, SignaturePattern},
+	util::{Image, SignaturePattern, sig},
 };
 
 use crate::{Server, entities::Entity, sys};
@@ -49,38 +49,33 @@ impl ShortstopLayout {
 		image
 			.primary_vtable("CTFPistol_ScoutPrimary", ITEM_POST_FRAME_SLOT)
 			.ok_or(ShortstopError::Class)?;
-		let (prefix, native_offset) = if cfg!(target_os = "windows") {
+		let (prefix, native_offset): (&[SignaturePattern], _) = if cfg!(target_os = "windows") {
 			(
-				"40534883ec20f30f1081e0090000488bd90f2f0578321800761c488b059fb167000f2f400c730fe894000000c783e0090000000080bf",
+				&sig![0x40 0x53 0x48 0x83 0xec 0x20 0xf3 0x0f 0x10 0x81 0xe0 0x09 0 0 0x48 0x8b 0xd9 0x0f 0x2f 0x05 ? ? ? ? 0x76 0x1c 0x48 0x8b 0x05 ? ? ? ? 0x0f 0x2f 0x40 0x0c 0x73 0x0f 0xe8 0x94 0 0 0 0xc7 0x83 0xe0 0x09 0 0 0 0 0x80 0xbf],
 				0x9e0,
 			)
 		} else {
+			// Both builds load the deadline and reset it to -1 after Push.
+			// The compiler changed the intervening time comparison and branch
+			// instructions without moving the reset block at +0x30.
 			(
-				"f30f1087080a00000f2f05f9403f007610488d05084fb500488b000f2f400c720fe95a540200662e0f1f840000000000554889e54883ec1048897df8e86ff6ffff488b7df8c787080a0000000080bf",
+				&sig![0xf3 0x0f 0x10 0x87 0x08 0x0a 0 0 0x0f 0x2f 0x05 ? ? ? ? 0x76 ? 0x48 0x8d 0x05 ? ? ? ? 0x48 0x8b 0 ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? 0x55 0x48 0x89 0xe5 0x48 0x83 0xec 0x10 0x48 0x89 0x7d 0xf8 0xe8 0x6f 0xf6 0xff 0xff 0x48 0x8b 0x7d 0xf8 0xc7 0x87 0x08 0x0a 0 0 0 0 0x80 0xbf],
 				0xa08,
 			)
 		};
 		Self::witness(&image, prefix, native_offset)
 	}
 
-	fn witness(image: &Image, prefix: &str, native_offset: usize) -> Result<Self, ShortstopError> {
-		let signature: Vec<_> = prefix
-			.as_bytes()
-			.as_chunks::<2>()
-			.0
-			.iter()
-			.map(|pair| {
-				// EXPECT: Both native witness literals contain ASCII hexadecimal pairs.
-				SignaturePattern::Exact(
-					u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII witness"), 16)
-						.expect("hex witness"),
-				)
-			})
-			.collect();
+	fn witness(
+		image: &Image,
+		signature: &[SignaturePattern],
+		native_offset: usize,
+	) -> Result<Self, ShortstopError> {
 		// KHook retains virtual dispatchers after removing their callbacks.
-		// Inspect the unique original executable code, not the mutable slot.
+		// Inspect the unique original executable code even when the slot has
+		// been interposed.
 		// Class RTTI validation above still requires an executable slot entry.
-		if image.unique(&signature, 1).is_none() {
+		if image.unique(signature, 1).is_none() {
 			return Err(ShortstopError::Witness);
 		}
 		if native_offset != Self::generated_offset() {
@@ -143,11 +138,12 @@ mod tests {
 		};
 		assert_ne!(image.read(0x3000, native.len()), Some(native.as_slice()));
 		let offset = ShortstopLayout::generated_offset();
-		assert!(ShortstopLayout::witness(&image, "f30f1087080a0000", offset).is_ok());
-		assert!(ShortstopLayout::witness(&image, "f30f1087080a0000", offset + 4).is_err());
+		let signature = sig![0xf3 0x0f 0x10 0x87 0x08 0x0a 0 0];
+		assert!(ShortstopLayout::witness(&image, &signature, offset).is_ok());
+		assert!(ShortstopLayout::witness(&image, &signature, offset + 4).is_err());
 		image.sections[0].bytes[0] = 0x90;
-		assert!(ShortstopLayout::witness(&image, "f30f1087080a0000", offset).is_err());
+		assert!(ShortstopLayout::witness(&image, &signature, offset).is_err());
 		image.sections[0].bytes = native.repeat(2);
-		assert!(ShortstopLayout::witness(&image, "f30f1087080a0000", offset).is_err());
+		assert!(ShortstopLayout::witness(&image, &signature, offset).is_err());
 	}
 }

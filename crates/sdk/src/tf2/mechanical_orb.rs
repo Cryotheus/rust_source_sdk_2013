@@ -1,7 +1,7 @@
 //! Resolves the actual Short Circuit zap method from witnessed native code.
 use crate::{
 	Server,
-	raw::util::{Image, SignaturePattern},
+	raw::util::{Image, SignaturePattern, pattern, sig},
 };
 
 use std::{ffi::c_void, ptr::NonNull};
@@ -19,19 +19,41 @@ impl MechanicalOrbZap {
 		// SAFETY: The callback keeps the factory's game module loaded.
 		let image = unsafe { Image::load(server.game_server_factory().as_raw() as usize) }
 			.map_err(|_| OrbError::Snapshot)?;
-		let (reader, writer, call_offset, writer_offset) = if cfg!(target_os = "windows") {
+		let (reader, writer, call_offset, writer_offset): (_, &[SignaturePattern], _, _) = if cfg!(
+			target_os = "windows"
+		) {
 			(
-				"40534883ec20488b0593746800488bd9f30f1081780600000f2f400c770aba02000000e848f5ffff",
-				"488b05a17a68004c8bb424880100004c8bac2490010000488bb42498010000f30f10400cf30f5805acbe1b00f30f118778060000",
+				image.unique(&sig![0x40 0x53 0x48 0x83 0xec 0x20 0x48 0x8b 0x05 ? ? ? ? 0x48 0x8b 0xd9 0xf3 0x0f 0x10 0x81 0x78 0x06 0 0 0x0f 0x2f 0x40 0x0c 0x77 0x0a 0xba 0x02 0 0 0 0xe8 0x48 0xf5 0xff 0xff], 1).ok_or(OrbError::Reader)?,
+				&sig![0x48 0x8b 0x05 ? ? ? ? 0x4c 0x8b 0xb4 0x24 0x88 0x01 0 0 0x4c 0x8b 0xac 0x24 0x90 0x01 0 0 0x48 0x8b 0xb4 0x24 0x98 0x01 0 0 0xf3 0x0f 0x10 0x40 0x0c 0xf3 0x0f 0x58 0x05 ? ? ? ? 0xf3 0x0f 0x11 0x87 0x78 0x06 0 0],
 				35,
 				0x488,
 			)
 		} else {
+			// Both builds call CheckForPlayers(2) from OrbThink + 0x65.
+			// The entry identifies the matching location of the gate write.
+			let call = image
+				.unique(&sig![0xbe 0x02 0 0 0 0xe8 0xb6 0xf0 0xff 0xff 0xeb ?], 1)
+				.ok_or(OrbError::Reader)?;
+			let entry = call.checked_sub(0x60).ok_or(OrbError::Reader)?;
+			let head = image.read(entry, 35).ok_or(OrbError::Reader)?;
+			let writer_offset = if pattern(
+				head,
+				&sig![0x55 0x48 0x89 0xe5 0x41 0x54 0x4c 0x8d 0x25 ? ? ? ? 0x53 0x48 0x89 0xfb 0x49 0x8b 0x04 0x24 0xf3 0x0f 0x10 0x40 0x0c 0x0f 0x2f 0x87 0xa8 0x06 0 0 0x73 0x3d],
+			) {
+				0x3b1
+			} else if pattern(
+				head,
+				&sig![0x55 0x48 0x89 0xe5 0x41 0x54 0x49 0x89 0xfc 0x53 0x48 0x8d 0x1d ? ? ? ? 0x48 0x8b 0x03 0xf3 0x0f 0x10 0x40 0x0c 0x0f 0x2f 0x87 0xa8 0x06 0 0 0x73 0x3e],
+			) {
+				0x52a
+			} else {
+				return Err(OrbError::Reader);
+			};
 			(
-				"554889e541544989fc53488d1d9fb0b000488b03f30f10400c0f2f87a8060000733e",
-				"488d055fbab000f30f10052fe53c00488b00f30f58400cf30f1183a8060000",
-				0x65,
-				0x52a,
+				call,
+				&sig![0x48 0x8d 0x05 ? ? ? ? 0xf3 0x0f 0x10 0x05 ? ? ? ? 0x48 0x8b 0 0xf3 0x0f 0x58 0x40 0x0c 0xf3 0x0f 0x11 0x83 0xa8 0x06 0 0],
+				5,
+				writer_offset,
 			)
 		};
 		let address = resolve(&image, reader, writer, call_offset, writer_offset)?;
@@ -64,31 +86,12 @@ pub enum OrbError {
 
 fn resolve(
 	image: &Image,
-	reader: &str,
-	writer: &str,
+	reader: usize,
+	writer: &[SignaturePattern],
 	call_offset: usize,
 	writer_offset: usize,
 ) -> Result<usize, OrbError> {
-	let unique = |text: &str| {
-		let signature: Vec<_> = text
-			.as_bytes()
-			.as_chunks::<2>()
-			.0
-			.iter()
-			.map(|pair| {
-				// EXPECT: The independently verified native literals are ASCII hex.
-				SignaturePattern::Exact(
-					u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII witness"), 16)
-						.expect("hex witness"),
-				)
-			})
-			.collect();
-		// The image's exact-byte matches() searches DATA for RTTI strings.
-		// unique() is the existing executable-region scanner required here.
-		image.unique(&signature, 1)
-	};
-	let reader = unique(reader).ok_or(OrbError::Reader)?;
-	let writer = unique(writer).ok_or(OrbError::Writer)?;
+	let writer = image.unique(writer, 1).ok_or(OrbError::Writer)?;
 	let address = image
 		.call(reader.checked_add(call_offset).ok_or(OrbError::Call)?)
 		.ok_or(OrbError::Call)?;
@@ -128,15 +131,15 @@ mod tests {
 		};
 		// Reproduces the incorrect scanner choice: it returns only the data copy.
 		assert_eq!(image.matches(&reader, 1), [0x2000]);
-		assert_eq!(resolve(&image, "90e81a000000", "1234", 1, 0x20), Ok(0x1020));
-		assert_eq!(
-			resolve(&image, "90e81a000000", "1234", 1, 0x21),
-			Err(OrbError::Relation)
-		);
+		let resolve_witness = |image: &Image, writer_offset| {
+			let address = image
+				.unique(&sig![0x90 0xe8 0x1a 0 0 0], 1)
+				.ok_or(OrbError::Reader)?;
+			resolve(image, address, &sig![0x12 0x34], 1, writer_offset)
+		};
+		assert_eq!(resolve_witness(&image, 0x20), Ok(0x1020));
+		assert_eq!(resolve_witness(&image, 0x21), Err(OrbError::Relation));
 		image.sections[0].bytes[0x50..0x56].copy_from_slice(&reader);
-		assert_eq!(
-			resolve(&image, "90e81a000000", "1234", 1, 0x20),
-			Err(OrbError::Reader)
-		);
+		assert_eq!(resolve_witness(&image, 0x20), Err(OrbError::Reader));
 	}
 }
