@@ -2922,6 +2922,27 @@ impl<'s> Sentry<'s> {
 
 		SentryState::from_raw(raw).ok_or(BuildingError::UnknownState(raw))
 	}
+
+	/// How fast the sentry turns its guns side to side (`m_flTurnRate`), in
+	/// degrees a second. `CObjectSentrygun::MoveTurret` works from its base
+	/// rate, [`Self::base_turn_rate`], 100 times that while its builder aims it
+	/// with the Wrangler, and then 1.35 times that for a mini-sentry, kept whole.
+	/// Each think while its guns are more than 30 degrees off where they turn
+	/// toward, it speeds the rate up by 3 times that base while it attacks, if
+	/// slower than 30 times the base, and by the base while it searches, if
+	/// slower than 10 times it; as it searches within those 30 degrees, it slows
+	/// the rate down by the base if faster than 5 times it; and it sets the rate
+	/// to 5 times the base after a think its guns did not move, or that left the
+	/// rate 0 or less, as it is before they first turn. It is kept as the sentry
+	/// turns from one enemy to the next.
+	#[doc(alias("m_flTurnRate", "MoveTurret"))]
+	pub fn turn_rate(self) -> f32 {
+		// SAFETY: The member is an `f32` of the generated class.
+		unsafe {
+			self.field::<f32>(core::mem::offset_of!(sys::CObjectSentrygun, m_flTurnRate))
+				.read_unaligned()
+		}
+	}
 }
 
 /// What a sentry is doing (`m_iState`), as TF2 numbers it
