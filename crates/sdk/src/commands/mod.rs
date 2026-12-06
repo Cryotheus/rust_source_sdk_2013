@@ -41,6 +41,8 @@ mod tests;
 
 use crate::NotThreadSafe;
 use crate::edicts::Edict;
+use crate::net::Reliability;
+use crate::net::messages::{MAX_PRINT_LEN, Print};
 use crate::server::{InterfaceError, Server};
 use sdk_raw::commands as raw;
 use std::borrow::Cow;
@@ -171,19 +173,44 @@ impl<'d> CommandContext<'d> {
 	/// Prints a line to whoever ran the command: the server console, which
 	/// rcon also receives, or the client's console.
 	///
+	/// A long message goes in pieces of at most [`MAX_PRINT_LEN`] bytes, each
+	/// ending at a line break where one fits, since the client reads no longer
+	/// console text. A client's pieces go in its net channel's reliable stream,
+	/// in order with each other: the engine's `ClientPrintf` sends unreliably,
+	/// and a client fails to read prints that fill most of a packet in one frame,
+	/// which drops the rest of a long reply and disconnects it. A client without
+	/// a channel, or whose channel refuses a piece, gets that piece through
+	/// `ClientPrintf`.
+	///
 	/// NUL characters, which C strings cannot hold, are dropped. Only a reply
 	/// to a client can fail, if the engine does not export `IVEngineServer` at
 	/// the version the bindings expect.
 	pub fn reply(&self, message: impl Display) -> Result<(), InterfaceError> {
 		let line = line_from(message);
+		let pieces = pieces(line.as_bytes(), MAX_PRINT_LEN).map(|piece| {
+			// SAFETY: `line_from` removed every NUL.
+			unsafe { CString::from_vec_unchecked(piece.to_vec()) }
+		});
 
 		match self.invoker {
-			Invoker::Server => self.server.console_print(&line),
+			Invoker::Server => pieces.for_each(|piece| self.server.console_print(&piece)),
 
-			Invoker::Client(client) => self
-				.server
-				.valve_engine()?
-				.client_print(client.edict, &line),
+			Invoker::Client(client) => {
+				let engine = self.server.valve_engine()?;
+				let channel = engine.net_channel(client.edict);
+
+				for piece in pieces {
+					let sent = channel.is_some_and(|channel| {
+						channel
+							.send_with(&Print { text: &piece }, Reliability::Reliable)
+							.is_ok()
+					});
+
+					if !sent {
+						engine.client_print(client.edict, &piece);
+					}
+				}
+			}
 		}
 
 		Ok(())
@@ -463,4 +490,34 @@ fn line_from(message: impl Display) -> CString {
 
 	// SAFETY: Every NUL was removed.
 	unsafe { CString::from_vec_unchecked(bytes) }
+}
+
+/// The pieces of `text`, in order, each of at most `max` bytes: as far as the
+/// last line break that fits, or with no line break in reach, the last whole
+/// UTF-8 character that fits.
+fn pieces(text: &[u8], max: usize) -> impl Iterator<Item = &[u8]> {
+	let mut rest = text;
+
+	std::iter::from_fn(move || {
+		if rest.is_empty() {
+			return None;
+		}
+
+		let end = if rest.len() <= max {
+			rest.len()
+		} else if let Some(newline) = rest[..max].iter().rposition(|&byte| byte == b'\n') {
+			newline + 1
+		} else {
+			// A UTF-8 sequence goes on with bytes of the form `10xxxxxx`.
+			(1..=max)
+				.rev()
+				.find(|&end| (rest[end] & 0xC0) != 0x80)
+				.unwrap_or(max.max(1))
+		};
+
+		let (piece, next) = rest.split_at(end);
+
+		rest = next;
+		Some(piece)
+	})
 }

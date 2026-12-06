@@ -42,6 +42,28 @@ unsafe extern "C" fn console_printf(
 	DISPLAY_FUNCS.with_borrow_mut(|calls| calls.push(call));
 }
 
+#[test]
+fn long_replies_go_in_pieces_ending_at_line_breaks() {
+	fn pieces(text: &[u8], max: usize) -> Vec<&[u8]> {
+		super::pieces(text, max).collect()
+	}
+
+	// Lines that fit together share a piece.
+	assert_eq!(
+		pieces(b"one\ntwo\nthree\n", 9),
+		[&b"one\ntwo\n"[..], b"three\n"]
+	);
+	assert_eq!(pieces(b"one\ntwo\n", 100), [&b"one\ntwo\n"[..]]);
+	assert!(pieces(b"", 100).is_empty());
+
+	// A line too long for a piece is cut at a character, never inside one.
+	assert_eq!(pieces(b"abcdef\n", 4), [&b"abcd"[..], b"ef\n"]);
+	assert_eq!(
+		pieces("aé\n".as_bytes(), 2),
+		[&b"a"[..], "é".as_bytes(), b"\n"]
+	);
+}
+
 /// A stand-in for tier0's `Msg`, which records its format and the string its
 /// `%s` reads.
 unsafe extern "C" fn msg(format: *const c_char, mut arguments: ...) {
