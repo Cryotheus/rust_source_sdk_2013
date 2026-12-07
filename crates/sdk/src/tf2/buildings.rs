@@ -428,6 +428,46 @@ impl<'s> Building<'s> {
 		self.handle(c"m_hBuiltOnEntity")
 	}
 
+	/// Whether TF2 repairs the building (`CBaseObject::CanBeRepaired`): every
+	/// building but a disposable sentry. A wrench's hit and a Rescue Ranger's
+	/// bolt repair only one that can be.
+	#[doc(alias("CanBeRepaired"))]
+	pub fn can_be_repaired(self) -> bool {
+		let building = self.entity.as_ptr();
+
+		// SAFETY: As for `destroy`. `CanBeRepaired` only reads the building.
+		unsafe {
+			vcall!(building as sys::CBaseObject__bindgen_vtable => CBaseObject_CanBeRepaired())
+		}
+	}
+
+	/// Whether a wrench's hit by `player` may put upgrade metal into the
+	/// building (`CBaseObject::CanBeUpgraded`), as the game asks before it does:
+	/// through the building's vtable, so that hooks of the method decide too.
+	/// TF2 refuses while the building upgrades, for mini-buildings and
+	/// disposable sentries, for a player whose class cannot build its kind, at
+	/// level 3, and for a sentry a map placed without its upgradable flag.
+	///
+	/// Fails unless `player` is a TF2 player, and as [`Self::destroy`] does for
+	/// a building that is a blueprint or being removed.
+	#[doc(alias("CanBeUpgraded"))]
+	pub fn can_be_upgraded(self, player: Entity<'s>) -> Result<bool, BuildingError> {
+		self.check_removable()?;
+
+		if !player.has_data_map_class(c"CTFPlayer") || player.is_marked_for_deletion() {
+			return Err(BuildingError::NotTfPlayer);
+		}
+
+		let building = self.entity.as_ptr();
+
+		// SAFETY: As for `wrench_hit`: the player is a live `CTFPlayer`, whose
+		// entity starts it. `CanBeUpgraded` only reads the building, the player
+		// and the player's class.
+		Ok(unsafe {
+			vcall!(building as sys::CBaseObject__bindgen_vtable => CBaseObject_CanBeUpgraded(player.as_ptr().cast()))
+		})
+	}
+
 	/// Fails with [`BuildingError::NotPackable`] unless the building is a
 	/// dispenser, sentry or teleporter, which [`Self::pack_away`] packs away.
 	fn check_packable(self) -> Result<(), BuildingError> {
@@ -682,6 +722,17 @@ impl<'s> Building<'s> {
 	#[doc(alias("m_bHasSapper", "HasSapper"))]
 	pub fn is_sapped(self) -> Result<bool, BuildingError> {
 		self.bool(c"m_bHasSapper")
+	}
+
+	/// Whether the building is going up a level (`CBaseObject::IsUpgrading`),
+	/// in its upgrade state, during which a wrench's hit puts in no upgrade
+	/// metal and refills no sentry.
+	#[doc(alias("IsUpgrading"))]
+	pub fn is_upgrading(self) -> bool {
+		let building = self.entity.as_ptr();
+
+		// SAFETY: As for `destroy`. `IsUpgrading` only reads the building.
+		unsafe { vcall!(building as sys::CBaseObject__bindgen_vtable => CBaseObject_IsUpgrading()) }
 	}
 
 	/// What the building is (`m_iObjectType`).
