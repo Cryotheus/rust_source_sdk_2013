@@ -616,6 +616,118 @@ fn sent(text: &CStr) -> Seen {
 	Seen::Sent(text_msg(text).to_bytes())
 }
 
+#[test]
+fn taken_messages_are_replaced_by_what_the_callback_sends() {
+	use crate::hooks::replaced_message::ReplacedMessageHooks;
+
+	thread_local! {
+		/// The harness the test runs on, for the callback to send through.
+		static HARNESS: Cell<*const Harness> = const { Cell::new(ptr::null()) };
+
+		/// The engine the test sends through.
+		static ENGINE: Cell<*mut sys::IVEngineServer> = const { Cell::new(ptr::null_mut()) };
+	}
+
+	/// Notes the message, then sends a copy of each `TextMsg` with its text
+	/// doubled, of the type taken, to client 9.
+	fn replace(_server: Server<'_>, message: &SentUserMessage<'_>) {
+		on_user_message(_server, message);
+
+		let Some((_, text)) = (|| {
+			let mut reader = message.reader();
+
+			Some((reader.read_u8().ok()?, reader.read_cstring().ok()?))
+		})() else {
+			return;
+		};
+
+		let copy = CString::new([text.to_bytes(), text.to_bytes()].concat()).unwrap();
+		let to = Filter::new(vec![9], true, false);
+
+		// SAFETY: The test sets both while it runs, to its own harness and engine.
+		let (harness, engine) = unsafe { (&*HARNESS.get(), ENGINE.get()) };
+		let buffer =
+			harness.call::<UserMessageBegin>(engine, USER_MESSAGE_BEGIN_SLOT, (to.ptr(), TEXT_MSG));
+
+		write(buffer, &text_msg(&copy));
+		harness.call::<MessageEnd>(engine, MESSAGE_END_SLOT, ());
+	}
+
+	fn install_replaced(
+		api: MetamodApi<'_>,
+		engine: NonNull<sys::IVEngineServer>,
+	) -> Result<ReplacedMessageHooks, HookError> {
+		// SAFETY: As for `install`.
+		unsafe { api.install_replaced_messages(engine, binding(), vec![TEXT_MSG], replace) }
+	}
+
+	on_both(|harness| {
+		let api = harness.api();
+		let engine = mock_engine();
+		let players = Filter::new(vec![1, 2], true, false);
+
+		HARNESS.set(harness);
+		ENGINE.set(engine.as_ptr());
+
+		let hooks = install_replaced(api, engine).unwrap();
+
+		assert!(matches!(
+			install_replaced(api, engine),
+			Err(HookError::AlreadyInstalled)
+		));
+
+		// The game's message is never sent; the callback's copy is, and is not
+		// taken again.
+		assert_eq!(
+			send_user_message(harness, engine, &players, TEXT_MSG, &text_msg(c"ab")),
+			[
+				observed(TEXT_MSG, Some(c"TextMsg"), &players, c"ab"),
+				sent(c"abab")
+			]
+		);
+
+		// Other types and init messages pass.
+		let mut hint = BitWriter::new();
+
+		hint.write_cstr(c"hint");
+
+		assert_eq!(
+			send_user_message(harness, engine, &players, HINT_TEXT, &hint),
+			[Seen::Sent(hint.to_bytes())]
+		);
+
+		let init = Filter::new(vec![1], true, true);
+
+		assert_eq!(
+			send_user_message(harness, engine, &init, TEXT_MSG, &text_msg(c"init")),
+			[sent(c"init")]
+		);
+
+		// A panicking callback sends nothing, and the next message is taken.
+		assert_eq!(
+			send_user_message(harness, engine, &players, TEXT_MSG, &text_msg(c"panic")),
+			[observed(TEXT_MSG, Some(c"TextMsg"), &players, c"panic")]
+		);
+
+		assert_eq!(
+			send_user_message(harness, engine, &players, TEXT_MSG, &text_msg(c"c")),
+			[
+				observed(TEXT_MSG, Some(c"TextMsg"), &players, c"c"),
+				sent(c"cc")
+			]
+		);
+
+		hooks.remove(api);
+
+		assert_eq!(
+			send_user_message(harness, engine, &players, TEXT_MSG, &text_msg(c"gone")),
+			[sent(c"gone")]
+		);
+
+		HARNESS.set(ptr::null());
+	});
+}
+
 /// The payload of a `TextMsg` with `text` to the chat, as the game writes it.
 fn text_msg(text: &CStr) -> BitWriter {
 	let mut payload = BitWriter::new();

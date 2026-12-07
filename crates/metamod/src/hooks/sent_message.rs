@@ -400,6 +400,27 @@ pub struct SentUserMessage<'a> {
 }
 
 impl<'a> SentUserMessage<'a> {
+	/// The message of type `id`, named `name`, to `recipients`, with the
+	/// payload `data`, which `bytes` holds as bytes.
+	pub(crate) fn new(
+		id: c_int,
+		name: Option<&'a CStr>,
+		recipients: &'a [c_int],
+		(reliable, init): (bool, bool),
+		data: &'a BitWriter,
+		bytes: &'a [u8],
+	) -> Self {
+		Self {
+			id,
+			name,
+			recipients,
+			reliable,
+			init,
+			data,
+			bytes,
+		}
+	}
+
 	/// The number of bits in the payload.
 	#[doc(alias("GetNumBitsWritten"))]
 	pub fn bit_len(&self) -> usize {

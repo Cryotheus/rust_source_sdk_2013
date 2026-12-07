@@ -29,7 +29,10 @@
 //!   lists [`CustomVote::usage`].
 //! - **The poll's question and passed line** are [`VoteText`]'s, any text of
 //!   at most [`MAX_TEXT_LEN`] bytes, which TF2's `#TF_playerid_noteam` string
-//!   (`%s1`) shows as it is.
+//!   (`%s1`) shows as it is. The game sends every voter the same text; a
+//!   plugin that takes the `VoteStart` and `VotePass` messages over, such as
+//!   with `metamod_source::MetamodApi::replace_user_messages`, can send each
+//!   player a text of their own with [`VoteTextMessage`].
 //! - The menu's message lists the names and labels of every issue the menu
 //!   shows in at most 255 bytes (`MAX_USER_MSG_DATA`), TF2's own enabled
 //!   issues included, and the game leaves out those past it.
@@ -64,6 +67,7 @@
 #[path = "../tests/tf2/custom_votes.rs"]
 mod tests;
 
+use crate::bitbuf::BitWriter;
 use crate::entities::Entity;
 use crate::server::InterfaceError;
 use crate::tf2::game_rules::GameRules;
@@ -118,11 +122,10 @@ const _: () = assert!(offset_of!(sys::CBaseIssue, vtable_) == 0);
 /// The destructors of the live table. Its methods are called on the main
 /// thread, with `this` an issue, which [`lookup`] and [`with_issue`] find
 /// among the installed votes' issues; an issue they don't find does nothing.
-const DESTRUCTORS: sdk_raw::tf2::custom_votes::IssueDestructors =
-	cfg_select! {
-		target_os = "windows" => destroy,
-		target_os = "linux" => (destroy_in_place, destroy_and_free),
-	};
+const DESTRUCTORS: sdk_raw::tf2::custom_votes::IssueDestructors = cfg_select! {
+	target_os = "windows" => destroy,
+	target_os = "linux" => (destroy_in_place, destroy_and_free),
+};
 
 /// A vote of the plugin's own. Its methods are called on the server's main
 /// thread, from TF2's vote controller; a panic in one is contained, and
@@ -526,6 +529,92 @@ pub struct VoteText {
 	/// The line shown once the vote passed, such as "The difficulty will be
 	/// Veteran from the next round."
 	pub passed: CString,
+}
+
+/// A `VoteStart` or `VotePass` message that shows a custom vote's question or
+/// passed line, which a plugin that takes over these messages can send again
+/// with another text, such as the line in each player's language.
+///
+/// The game writes the vote's details string after `#TF_playerid_noteam`,
+/// the string the clients show it with, in both messages, and every field before
+/// them is whole bytes, so the details are found on a byte boundary. A message
+/// without them is not a custom vote's, or not one TF2 wrote as it does now.
+#[derive(Debug, Clone)]
+pub struct VoteTextMessage {
+	/// The payload as the game wrote it.
+	data: BitWriter,
+
+	/// Where the details start and end, in bytes, their NUL excluded.
+	details: (usize, usize),
+
+	/// Whether the message is a `VoteStart`, else a `VotePass`.
+	question: bool,
+}
+
+impl VoteTextMessage {
+	/// The message of user message type `name`, with the payload `data`, if it
+	/// is a `VoteStart` or `VotePass` that shows a custom vote's text.
+	pub fn find(name: &CStr, data: &BitWriter) -> Option<Self> {
+		let question = match name.to_bytes() {
+			b"VoteStart" => true,
+			b"VotePass" => false,
+			_ => return None,
+		};
+
+		let bytes = data.to_bytes();
+		let shown = SHOW_DETAILS.to_bytes_with_nul();
+		let start = bytes
+			.windows(shown.len())
+			.position(|window| window == shown)?
+			+ shown.len();
+		let len = bytes[start..].iter().position(|&byte| byte == 0)?;
+
+		// The details' NUL must be among the bits written.
+		((start + len + 1) * 8 <= data.len()).then(|| Self {
+			data: data.clone(),
+			details: (start, start + len),
+			question,
+		})
+	}
+
+	/// Whether the message starts the vote, showing its question, rather than
+	/// saying it passed, showing its passed line.
+	pub fn is_question(&self) -> bool {
+		self.question
+	}
+
+	/// The text the message shows, as the game wrote it: cut to
+	/// [`MAX_TEXT_LEN`] bytes.
+	pub fn text(&self) -> Vec<u8> {
+		let (start, end) = self.details;
+
+		self.data.to_bytes()[start..end].to_vec()
+	}
+
+	/// The payload, showing `text` instead, cut to [`MAX_TEXT_LEN`] bytes at a
+	/// character.
+	pub fn with_text(&self, text: &CStr) -> BitWriter {
+		let (start, end) = self.details;
+		let mut reader = self.data.reader();
+		let mut out = BitWriter::with_capacity(self.data.len() + MAX_TEXT_LEN * 8);
+
+		// Bits up to the details, then the new text, then those after the old
+		// text's NUL. The reads stay within the bits `find` checked.
+		if let Ok(before) = reader.read_bits(start * 8) {
+			out.write_bits(&before);
+		}
+
+		out.write_bytes(cut_text(text.to_bytes()));
+		out.write_u8(0);
+
+		if reader.skip((end + 1 - start) * 8).is_ok()
+			&& let Ok(after) = reader.read_bits(self.data.len() - (end + 1) * 8)
+		{
+			out.write_bits(&after);
+		}
+
+		out
+	}
 }
 
 /// Adds the votes to `controller`, as [`CustomVotes::attach`] does.

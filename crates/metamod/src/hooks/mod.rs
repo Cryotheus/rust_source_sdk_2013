@@ -11,6 +11,7 @@ pub mod event;
 pub mod fake_client;
 pub mod gc;
 pub mod key_values;
+pub mod replaced_message;
 pub mod sent_message;
 pub mod server;
 pub mod sound;
