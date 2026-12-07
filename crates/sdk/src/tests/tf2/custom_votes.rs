@@ -175,6 +175,52 @@ fn a_full_controller_takes_nothing() {
 }
 
 #[test]
+fn a_vote_message_is_sent_again_with_another_text() {
+	// TF2's VoteStart: team, vote, caller, the string shown, the details, then
+	// whether it is a Yes/No vote and a target, which are not whole bytes.
+	let mut start = BitWriter::default();
+
+	start.write_u8(255);
+	start.write_i32(7);
+	start.write_u8(3);
+	start.write_cstr(SHOW_DETAILS);
+	start.write_cstr(c"Restart the round?");
+	start.write_bit(true);
+	start.write_u8(9);
+
+	let message = VoteTextMessage::find(c"VoteStart", &start).unwrap();
+
+	assert!(message.is_question());
+	assert_eq!(message.text(), b"Restart the round?");
+
+	let localized = message.with_text(c"Die Runde neu starten?");
+	let mut reader = localized.reader();
+
+	assert_eq!(reader.read_u8(), Ok(255));
+	assert_eq!(reader.read_i32(), Ok(7));
+	assert_eq!(reader.read_u8(), Ok(3));
+	assert_eq!(reader.read_cstring().as_deref(), Ok(SHOW_DETAILS));
+	assert_eq!(
+		reader.read_cstring().as_deref(),
+		Ok(c"Die Runde neu starten?")
+	);
+	assert_eq!(reader.read_bit(), Ok(true));
+	assert_eq!(reader.read_u8(), Ok(9));
+	assert_eq!(localized.len(), start.len() + 4 * 8);
+
+	// TF2's own votes show their own strings.
+	let mut own = BitWriter::default();
+
+	own.write_u8(255);
+	own.write_i32(7);
+	own.write_cstr(c"#TF_vote_passed_restart_game");
+	own.write_cstr(c"");
+
+	assert!(VoteTextMessage::find(c"VotePass", &own).is_none());
+	assert!(VoteTextMessage::find(c"SayText2", &start).is_none());
+}
+
+#[test]
 fn another_issue_with_the_name_is_refused() {
 	let controller = controller(16);
 	let (_votes, _calls) = install();
