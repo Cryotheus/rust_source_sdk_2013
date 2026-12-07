@@ -2373,6 +2373,43 @@ impl<'s> Sentry<'s> {
 		Ok(())
 	}
 
+	/// Has the sentry go on searching (`m_iState`), keeping `m_hEnemy` as it
+	/// is, for the search's own hook to have the sentry pass over what the
+	/// game's search found, which `FoundTarget` just made its enemy. The hook
+	/// then returns that the sentry has no target: while it searches, the
+	/// sentry turns on looking, and while it attacks, the game's `Attack`
+	/// clears `m_hEnemy` and returns to searching itself. Keeping `m_hEnemy`
+	/// spares the sentry `FoundTarget`'s alert sound, which plays as the
+	/// search finds an entity other than `m_hEnemy`, each time it searches
+	/// again and finds the same one. Does nothing to a sentry not attacking.
+	///
+	/// Fails with [`BuildingError::MarkedForDeletion`] if the sentry is
+	/// marked for deletion.
+	#[doc(alias("m_iState", "SENTRY_STATE_SEARCHING"))]
+	pub fn search(self) -> Result<(), BuildingError> {
+		if self.0.entity.is_marked_for_deletion() {
+			return Err(BuildingError::MarkedForDeletion);
+		}
+
+		if self.state()? != SentryState::Attacking {
+			return Ok(());
+		}
+
+		let engine = self.0.server.valve_engine()?;
+
+		// SAFETY: The state is one of the sentry's own, which the next think
+		// acts on; a searching sentry reads `m_hEnemy` only to compare it.
+		unsafe {
+			self.0.net_prop(c"m_iState")?.set(
+				engine,
+				self.0.entity,
+				SentryState::Searching.to_raw(),
+			)?;
+		}
+
+		Ok(())
+	}
+
 	/// Counts a kill for the sentry (`m_iKills`), as the game's own
 	/// `IncrementKills` does for the players it kills, and records the change for
 	/// clients: its builder's building status panel shows the count. For the

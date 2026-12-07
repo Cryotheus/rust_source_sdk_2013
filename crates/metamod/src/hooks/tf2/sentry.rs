@@ -10,7 +10,9 @@
 //! what the game decided, and lets it name another target: an entity the game
 //! does not know to be a target, such as a prop. The hook then makes the sentry
 //! attack it, as [`Sentry::acquire`] describes, and the search returns that the
-//! sentry has a target, so the sentry keeps it. The callback runs for every
+//! sentry has a target, so the sentry keeps it. Or the callback may have the
+//! sentry pass over what the game found ([`SentryTarget::Search`]): the search
+//! then returns that it has none. The callback runs for every
 //! search, once or twice a sentry's think, while the sentry looks for targets
 //! or attacks one: ask it to be quick, and give the same answer for a target it
 //! keeps. [`Sentry::is_hunting`] tells the sentry is a candidate at all.
@@ -71,17 +73,21 @@ impl Handler<FindTargetFn> for SearchRoute {
 		// which stays in the entity list through the call.
 		let sentry = unsafe { Entity::from_live(server, sentry) };
 
-		let SentryTarget::Attack(target) = (route.callback)(server, sentry, found) else {
-			return HookAction::Ignore;
-		};
+		let wrapped = Building::new(server, sentry).and_then(Sentry::new);
 
-		let acquired = Building::new(server, sentry)
-			.and_then(Sentry::new)
-			.and_then(|sentry| sentry.acquire(target));
+		match (route.callback)(server, sentry, found) {
+			SentryTarget::Keep => HookAction::Ignore,
 
-		match acquired {
-			Ok(()) => HookAction::Override(true),
-			Err(_) => HookAction::Ignore,
+			SentryTarget::Attack(target) => match wrapped.and_then(|sentry| sentry.acquire(target))
+			{
+				Ok(()) => HookAction::Override(true),
+				Err(_) => HookAction::Ignore,
+			},
+
+			SentryTarget::Search => match wrapped.and_then(Sentry::search) {
+				Ok(()) => HookAction::Override(false),
+				Err(_) => HookAction::Ignore,
+			},
 		}
 	}
 }
@@ -115,6 +121,12 @@ pub enum SentryTarget<'s> {
 
 	/// Has the sentry attack this entity.
 	Attack(Entity<'s>),
+
+	/// Has the sentry go on searching, as if the game found nothing, though
+	/// it found a target, as [`Sentry::search`] describes: the sentry does not
+	/// attack what the game found, and its alert sound does not play again for
+	/// it while the search keeps finding it.
+	Search,
 }
 
 impl MetamodApi<'_> {
