@@ -76,7 +76,7 @@ pub const AIRBLAST_VULNERABILITY_MULTIPLIER: AttributeDef<Multiplier> = Attribut
 
 /// Every definition of the catalog, in the order above, for attributes chosen
 /// while the plugin runs. [`find`] looks one up by name.
-pub const ALL: [AnyAttributeDef; 52] = [
+pub const ALL: [AnyAttributeDef; 53] = [
 	AnyAttributeDef::Amount(ADD_UBER_CHARGE_ON_HIT),
 	AnyAttributeDef::Flag(AIRBLAST_DISABLED),
 	AnyAttributeDef::Multiplier(AIRBLAST_VULNERABILITY_MULTIPLIER),
@@ -109,6 +109,7 @@ pub const ALL: [AnyAttributeDef; 52] = [
 	AnyAttributeDef::Amount(HEAL_ON_KILL),
 	AnyAttributeDef::Multiplier(HEALTH_FROM_PACKS_INCREASED),
 	AnyAttributeDef::Amount(HEALTH_REGEN),
+	AnyAttributeDef::Amount(KILLSTREAK_TIER),
 	AnyAttributeDef::Amount(MAX_HEALTH_ADDITIVE_BONUS),
 	AnyAttributeDef::Amount(MAX_HEALTH_ADDITIVE_PENALTY),
 	AnyAttributeDef::Multiplier(MAXAMMO_PRIMARY_INCREASED),
@@ -485,6 +486,20 @@ pub const HEALTH_REGEN: AttributeDef<Amount> = AttributeDef::new(
 	DescriptionFormat::Additive,
 	0.0,
 	100.0,
+);
+
+/// `killstreak tier` (2025, `killstreak_tier`): the weapon's killstreak kit,
+/// 0 for none, 1 for a killstreak, 2 for a specialized one and 3 for a
+/// professional one, which the game reads for the kill counter and effects.
+/// Give a whole number: the game reads the value as one.
+#[doc(alias("killstreak tier"))]
+pub const KILLSTREAK_TIER: AttributeDef<Amount> = AttributeDef::new(
+	2025,
+	c"killstreak tier",
+	c"killstreak_tier",
+	DescriptionFormat::Additive,
+	0.0,
+	3.0,
 );
 
 /// `max health additive bonus` (26, `add_maxhealth`): health added to the
