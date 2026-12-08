@@ -285,6 +285,21 @@ fn lookups_follow_nested_tables_and_report_why_they_fail() {
 	let local = resolve(c"m_Local").unwrap();
 	assert_eq!(local.element(1).unwrap().offset(), 72);
 
+	// A dotted name names the tables that hold the variable, in order, with
+	// others in between.
+	for name in [c"m_Local.m_bDucked", c"baseclass.m_Local.m_bDucked"] {
+		let ducked = resolve(name).unwrap();
+		assert_eq!((ducked.offset(), ducked.storage()), (68, Storage::U8));
+	}
+	assert_eq!(
+		resolve(c"m_Local.m_iHealth").unwrap_err().to_string(),
+		"`DT_Derived` has no networked variable named `m_Local.m_iHealth`"
+	);
+	assert_eq!(
+		resolve(c"m_Pointer.m_iHidden").unwrap_err().to_string(),
+		"`m_Pointer.m_iHidden` is inside `m_Pointer`, whose send proxy relocates its data, so its address is unknown"
+	);
+
 	assert_eq!(
 		resolve(c"m_iHidden").unwrap_err().to_string(),
 		"`m_iHidden` is inside `m_Pointer`, whose send proxy relocates its data, so its address is unknown"

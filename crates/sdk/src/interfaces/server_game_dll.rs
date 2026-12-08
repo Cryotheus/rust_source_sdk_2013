@@ -380,7 +380,9 @@ impl<'s> ServerGameDll<'s> {
 	///
 	/// The first variable with the name is found, searching the class's table
 	/// and the tables nested within it depth first, which includes those of
-	/// base classes and embedded structures such as `m_Local`.
+	/// base classes and embedded structures such as `m_Local`. A name with dots
+	/// names the variable through the tables that hold it, as
+	/// `m_Shared.m_iDecapitations` does.
 	///
 	/// Fails if the class has no send table, the game provides no standard
 	/// send proxies, or the variable is missing or cannot be addressed.
