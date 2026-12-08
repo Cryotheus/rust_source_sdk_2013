@@ -130,6 +130,7 @@ struct RttiVtable {
 struct TestVote {
 	offered: Rc<Cell<bool>>,
 	passed: Rc<RefCell<Vec<CString>>>,
+	called_off: Rc<Cell<bool>>,
 }
 
 impl CustomVote for TestVote {
@@ -160,6 +161,10 @@ impl CustomVote for TestVote {
 	fn pass(&self, _: Server<'_>, argument: &CStr) {
 		self.passed.borrow_mut().push(argument.to_owned());
 	}
+
+	fn stands(&self, _: Server<'_>, _: &CStr) -> bool {
+		!self.called_off.get()
+	}
 }
 
 #[test]
@@ -172,6 +177,54 @@ fn a_full_controller_takes_nothing() {
 		Err(CustomVoteError::NoRoom { needed: 1, free: 0 })
 	));
 	assert_eq!(controller.issues().len(), 1);
+}
+
+#[test]
+fn a_vote_called_off_fails_and_forgets_its_text() {
+	let controller = controller(16);
+	let calls = Rc::new(RefCell::new(Vec::new()));
+	let called_off = Rc::new(Cell::new(false));
+	let vote = TestVote {
+		offered: Rc::new(Cell::new(true)),
+		passed: Rc::clone(&calls),
+		called_off: Rc::clone(&called_off),
+	};
+	let _votes = install_with(mock_binding(), vec![Box::new(vote)], restart_vtable());
+
+	controller.attach().unwrap();
+
+	let issue = controller.issues()[1];
+	let vtable = unsafe { &*(*issue).vtable_ };
+	let mut failure = sys::vote_create_failed_t_VOTE_FAILED_GENERIC;
+	let mut time = 0;
+
+	unsafe {
+		assert!((vtable.CBaseIssue_RequestCallVote)(
+			issue,
+			1,
+			c"".as_ptr(),
+			&raw mut failure,
+			&raw mut time
+		));
+		(vtable.CBaseIssue_SetIssueDetails)(issue, c"".as_ptr());
+
+		// The mock restart vote would pass it.
+		called_off.set(true);
+		assert_eq!(process(issue), VOTE_ACTION_FAIL);
+		assert_eq!(
+			details(issue).as_c_str(),
+			c"Change the difficulty to Veteran?"
+		);
+
+		// Its failure has no text left to lock out, nor to pass.
+		assert_eq!(
+			with_issue(issue, |issue| issue.current.is_none()),
+			Some(true)
+		);
+		(vtable.CBaseIssue_ExecuteCommand)(issue);
+	}
+
+	assert!(calls.borrow().is_empty());
 }
 
 #[test]
@@ -489,6 +542,7 @@ fn install() -> (CustomVotes, Rc<RefCell<Vec<CString>>>) {
 	let vote = TestVote {
 		offered: Rc::new(Cell::new(true)),
 		passed: Rc::clone(&calls),
+		called_off: Rc::default(),
 	};
 
 	(
@@ -704,6 +758,7 @@ fn unoffered_votes_are_hidden_and_refused() {
 	let vote = TestVote {
 		offered: Rc::clone(&offered),
 		passed: Rc::default(),
+		called_off: Rc::default(),
 	};
 	let _votes = install_with(mock_binding(), vec![Box::new(vote)], restart_vtable());
 
