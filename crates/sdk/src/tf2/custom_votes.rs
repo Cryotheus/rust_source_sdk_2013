@@ -48,6 +48,7 @@
 //! decides. A vote that fails locks its argument out for
 //! `sv_vote_failure_timer` seconds, as TF2's own do, until the level ends.
 //! Votes pass with TF2's quorum (`sv_vote_quorum_ratio`) and more Yes than No,
+//! unless [`CustomVote::stands`] calls the vote off as its poll ends,
 //! and [`CustomVote::pass`] runs `sv_vote_command_delay` seconds later,
 //! outside entity thinks, where it may restart the round or change the level.
 //!
@@ -152,6 +153,16 @@ pub trait CustomVote: 'static {
 	/// Carries out the vote, which passed with `argument`, the one
 	/// [`Self::call`] gave.
 	fn pass(&self, server: Server<'_>, argument: &CStr);
+
+	/// Whether the vote under way, called with `argument`, still stands as
+	/// its poll ends, before TF2 counts it. One that no longer does, such as
+	/// a vote for this round once the round began, fails whatever the count,
+	/// shown as failed, and locks its argument out for no one: it was called
+	/// off. Every vote stands unless this says otherwise.
+	fn stands(&self, server: Server<'_>, argument: &CStr) -> bool {
+		let _ = (server, argument);
+		true
+	}
 
 	/// What `listissues` prints after `callvote` and the vote's name, such as
 	/// `[normal|veteran]`, or nothing.
@@ -1219,8 +1230,9 @@ fn plan(
 	Ok(plan)
 }
 
-/// `ProcessResults`: the restart vote's, which writes the passed line to the
-/// details string of a vote that passed.
+/// `ProcessResults`: fails a vote that no longer [stands](CustomVote::stands),
+/// else the restart vote's, which writes the passed line to the details string
+/// of a vote that passed.
 unsafe extern "C" fn process_results(
 	this: *mut sys::CBaseIssue,
 	options: *const sys::CUtlVector<*const c_char, sys::CUtlMemory<*const c_char>>,
@@ -1233,6 +1245,23 @@ unsafe extern "C" fn process_results(
 	let Some(Some(tables)) = with_registry(|registry| registry.tables) else {
 		return VOTE_ACTION_FAIL;
 	};
+
+	// A vote called off fails, and forgets its text, so that its failure
+	// locks nothing out.
+	if let Some((binding, vote)) = lookup(this)
+		&& let Some(Some(argument)) = with_issue(this, |issue| {
+			issue.current.as_ref().map(|text| text.argument.clone())
+		}) {
+		let scope = ();
+
+		// SAFETY: As for `execute_command`.
+		let server = unsafe { binding.server(&scope) };
+
+		if !contain(|| vote.stands(server, &argument)).unwrap_or(true) {
+			with_issue(this, |issue| issue.current = None);
+			return VOTE_ACTION_FAIL;
+		}
+	}
 
 	// SAFETY: The game's own `ProcessResults`, with the arguments the game
 	// passed.
