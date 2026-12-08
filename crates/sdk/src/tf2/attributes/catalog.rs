@@ -35,6 +35,19 @@ use crate::tf2::attributes::{
 	Seconds,
 };
 
+/// `add uber charge on hit` (17, `add_onhit_ubercharge`): the fraction of an
+/// ÜberCharge the owner's Medi Gun gains each time the weapon hits, from 0 to
+/// 1, as the Ubersaw's 0.25 is. The game reads it on the weapon.
+#[doc(alias("add uber charge on hit"))]
+pub const ADD_UBER_CHARGE_ON_HIT: AttributeDef<Amount> = AttributeDef::new(
+	17,
+	c"add uber charge on hit",
+	c"add_onhit_ubercharge",
+	DescriptionFormat::AdditivePercentage,
+	0.0,
+	1.0,
+);
+
 /// `airblast disabled` (356, `airblast_disabled`): the flame thrower cannot
 /// airblast.
 #[doc(alias("airblast disabled"))]
@@ -63,7 +76,8 @@ pub const AIRBLAST_VULNERABILITY_MULTIPLIER: AttributeDef<Multiplier> = Attribut
 
 /// Every definition of the catalog, in the order above, for attributes chosen
 /// while the plugin runs. [`find`] looks one up by name.
-pub const ALL: [AnyAttributeDef; 51] = [
+pub const ALL: [AnyAttributeDef; 52] = [
+	AnyAttributeDef::Amount(ADD_UBER_CHARGE_ON_HIT),
 	AnyAttributeDef::Flag(AIRBLAST_DISABLED),
 	AnyAttributeDef::Multiplier(AIRBLAST_VULNERABILITY_MULTIPLIER),
 	AnyAttributeDef::Multiplier(BLAST_RADIUS_DECREASED),
