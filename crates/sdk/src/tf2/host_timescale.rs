@@ -138,9 +138,15 @@ pub enum PatchError {
 
 	/// `host_timescale` or `sv_cheats` is not in `engine.dll`'s data sections,
 	/// or no candidate passed every signature and reference check, as with
-	/// another engine build or an already patched gate.
+	/// another engine build.
 	#[error("engine.dll does not contain the verified TF2 time-scale gate")]
 	UnsupportedEngine,
+
+	/// The gate already holds the bypass, which another component, such as
+	/// another loaded copy of a plugin that patches it, wrote and did not
+	/// restore. It is left alone.
+	#[error("engine.dll's time-scale gate is already bypassed by another component")]
+	AlreadyBypassed,
 
 	/// More than one candidate passed every check, so none is patched.
 	#[error("engine.dll contains more than one verified TF2 time-scale gate")]
@@ -166,6 +172,7 @@ pub enum PatchError {
 impl From<GateError> for PatchError {
 	fn from(error: GateError) -> Self {
 		match error {
+			GateError::AlreadyBypassed => Self::AlreadyBypassed,
 			GateError::AmbiguousGate => Self::AmbiguousGate,
 			GateError::InvalidImage => Self::InvalidImage,
 

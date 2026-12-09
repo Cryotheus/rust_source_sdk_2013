@@ -24,14 +24,7 @@ use crate::util::{self, Image, SignaturePattern, sig};
 #[cfg(target_os = "windows")]
 use std::mem::offset_of;
 
-// The patched opcode is the gate's original `jnz rel8`.
-#[cfg(any(target_os = "windows", test))]
-const _: () = assert!(matches!(
-	PATTERN[PATCH_OFFSET],
-	SignaturePattern::Exact(ORIGINAL)
-));
-
-// The pattern reads `m_pParent`, then its `m_fValue` and `m_nValue`, at these
+// The check reads `m_pParent`, then its `m_fValue` and `m_nValue`, at these
 // offsets.
 #[cfg(target_os = "windows")]
 const _: () = {
@@ -40,64 +33,89 @@ const _: () = {
 	assert!(offset_of!(sys::ConVar, m_nValue) == 0x58);
 };
 
-/// The name of the module holding the gate.
-#[cfg(target_os = "windows")]
-const ENGINE: &str = "engine.dll";
-
-/// The gate's original `jnz rel8` opcode.
+/// Offset of the apply branch's destination, the time scale's load, from the
+/// start of [`CHECK`].
 #[cfg(any(target_os = "windows", test))]
-const ORIGINAL: u8 = 0x75;
+const APPLY: usize = 41;
 
-/// Offset of the patched opcode from the start of [`PATTERN`].
-#[cfg(any(target_os = "windows", test))]
-const PATCH_OFFSET: usize = 28;
-
-// Host_AccumulateTime, TF2 Windows x64. Relocation-dependent displacements
-// are masked, then checked semantically below. The patch changes the jnz
-// into jmp with its existing +0x1c destination (the final movss).
+// Host_AccumulateTime, TF2 Windows x64: the `sv_cheats` check that lets a
+// positive `host_timescale` apply, and the demo check it skips. Relocation-
+// dependent displacements are masked, then checked semantically in
+// `find_gate`. The gate's opcode is masked too, so that a gate already
+// bypassed is told apart. The patch changes the jnz into a jmp with its
+// existing destination.
 //
-//  +0  mov rcx, [rip+timescale]   ; host_timescale's m_pParent
-//  +7  comiss xmm6, [rcx+0x54]    ; m_fValue
-// +11  jae reject
-// +17  mov rax, [rip+cheats]      ; sv_cheats's m_pParent
-// +24  cmp dword [rax+0x58], 0    ; m_nValue
-// +28  jnz +58 (rel8 0x1c)        ; PATCH_OFFSET
-// +30  mov rcx, [rip+demo]
-// +37  mov rax, [rcx]
-// +40  call [rax+0x30]
-// +43  test al, al
-// +45  jz reject
-// +51  mov rcx, [rip+timescale]
-// +58  movss xmm6, [rcx+0x54]
+//  +0  mov rax, [rip+cheats]          ; sv_cheats's m_pParent
+//  +7  cmp dword [rax+0x58], 0        ; m_nValue
+// +11  jnz apply (rel8)               ; GATE
+// +13  mov rcx, [rip+demo]
+// +20  mov rax, [rcx]
+// +23  call [rax+0x30]
+// +26  test al, al
+// +28  jz reject
+// +34  mov rcx, [rip+timescale]       ; host_timescale's m_pParent
+// +41  apply: movss xmmN, [rcx+0x54]  ; m_fValue
+//
+// Before it, the routine refuses a time scale that is not positive: it loads
+// `host_timescale`'s `m_pParent` into rcx, compares its `m_fValue`, and
+// branches to the same `reject` with a `jcc rel32` that ends where the check
+// starts. TF2's December 2026 build changed that comparison's instructions.
 #[cfg(any(target_os = "windows", test))]
-const PATTERN: [SignaturePattern; PATTERN_LEN] = sig![
-	0x48 0x8b 0x0d ? ? ? ?
-	0x0f 0x2f 0x71 0x54
-	0x0f 0x83 ? ? ? ?
+const CHECK: [SignaturePattern; CHECK_LEN] = sig![
 	0x48 0x8b 0x05 ? ? ? ?
 	0x83 0x78 0x58 0x00
-	0x75 0x1c
+	? ?
 	0x48 0x8b 0x0d ? ? ? ?
 	0x48 0x8b 0x01
 	0xff 0x50 0x30
 	0x84 0xc0
 	0x0f 0x84 ? ? ? ?
 	0x48 0x8b 0x0d ? ? ? ?
-	0xf3 0x0f 0x10 0x71 0x54
+	0xf3 0x0f 0x10 ? 0x54
 ];
 
-/// Length of [`PATTERN`], which is also the block a patch keeps verifying.
+/// Length of [`CHECK`].
 #[cfg(any(target_os = "windows", test))]
-const PATTERN_LEN: usize = 63;
+const CHECK_LEN: usize = 46;
 
-/// Offset of the continuation both rejection branches must target, from
-/// the start of [`PATTERN`].
+/// The name of the module holding the gate.
+#[cfg(target_os = "windows")]
+const ENGINE: &str = "engine.dll";
+
+/// Offset of the gate's opcode from the start of [`CHECK`].
 #[cfg(any(target_os = "windows", test))]
-const REJECT_OFFSET: usize = 198;
+const GATE: usize = 11;
+
+/// How far before [`CHECK`] the time scale's sign test may start.
+#[cfg(any(target_os = "windows", test))]
+const LEAD: usize = 32;
+
+/// The shortest sign test: the load, a `comiss` from memory, and the `jcc`.
+#[cfg(any(target_os = "windows", test))]
+const MIN_LEAD: usize = 17;
+
+/// The gate's original `jnz rel8` opcode.
+#[cfg(any(target_os = "windows", test))]
+const ORIGINAL: u8 = 0x75;
 
 /// The `jmp rel8` opcode that replaces [`ORIGINAL`].
 #[cfg(any(target_os = "windows", test))]
 const REPLACEMENT: u8 = 0xeb;
+
+/// The gate's verified code block, from the time scale's sign test to the end
+/// of [`CHECK`].
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Found {
+	/// The address of the block's first byte.
+	start: usize,
+
+	/// The block's length.
+	len: usize,
+
+	/// The offset of the gate's opcode in the block.
+	offset: usize,
+}
 
 /// The located gate in the loaded `engine.dll`, and the patch that bypasses
 /// it.
@@ -122,12 +140,13 @@ impl Gate {
 	/// Locates the gate in the loaded `engine.dll`, validating it without
 	/// changing any instructions.
 	///
-	/// The signature was verified in TF2's 64-bit Windows
-	/// `Host_AccumulateTime`. Both references to `host_timescale` and the
-	/// reference to `sv_cheats` must resolve to the variables' `m_pParent`
-	/// fields, at `timescale` and `cheats`, which are not read. The two
-	/// rejection branches must lead to the same verified continuation, and the
-	/// replacement branch must lead to the float load. Exactly one match is
+	/// The gate is the `sv_cheats` check in TF2's 64-bit Windows
+	/// `Host_AccumulateTime`, found by its instructions and what they refer to
+	/// rather than by one exact build's bytes (see `find_gate`). Both references
+	/// to `host_timescale` and the reference to `sv_cheats` must resolve to the
+	/// variables' `m_pParent` fields, at `timescale` and `cheats`, which are not
+	/// read. The two rejection branches must lead to the same continuation, and the
+	/// replaced branch must lead to the time scale's load. Exactly one match is
 	/// required across the engine's readable executable sections.
 	///
 	/// # Safety
@@ -154,22 +173,18 @@ impl Gate {
 		};
 
 		let gate = find_gate(&image, parent(timescale)?, parent(cheats)?)?;
-		let start = gate
-			.checked_sub(PATCH_OFFSET)
-			.ok_or(GateError::InvalidImage)?;
-
 		let verified = image
-			.read(start, PATTERN_LEN)
+			.read(gate.start, gate.len)
 			.ok_or(GateError::InvalidImage)?;
 
-		let block = std::ptr::with_exposed_provenance_mut::<u8>(start);
+		let block = std::ptr::with_exposed_provenance_mut::<u8>(gate.start);
 		let block = std::ptr::NonNull::new(block).ok_or(GateError::InvalidImage)?;
 
 		// SAFETY: The block is the verified code in `engine.dll`, which the
 		// gate keeps loaded for as long as the patch, which it drops first,
 		// exists. The caller excludes execution and modification of the
 		// routine whenever the patch is dropped.
-		let patch = unsafe { BytePatch::new(block, verified.into(), PATCH_OFFSET, REPLACEMENT) }
+		let patch = unsafe { BytePatch::new(block, verified.into(), gate.offset, REPLACEMENT) }
 			.ok_or(GateError::InvalidImage)?;
 
 		Ok(Self {
@@ -227,30 +242,43 @@ pub enum GateError {
 	#[error("engine.dll has an unsupported or inaccessible PE image")]
 	InvalidImage,
 
+	/// The only candidate that passed every other check already holds the
+	/// replacement `jmp`: something bypassed the gate and did not restore it,
+	/// such as another loaded copy of a plugin that patches it, or one that
+	/// unloaded without restoring it.
+	#[error("engine.dll's time-scale gate is already bypassed by another component")]
+	AlreadyBypassed,
+
 	/// Windows could not find a loaded `engine.dll`, and reported this error.
 	#[error("engine.dll is not loaded: {0}")]
 	ModuleNotLoaded(#[source] std::io::Error),
 
 	/// `host_timescale` or `sv_cheats` is not in `engine.dll`'s data sections,
 	/// or no candidate passed every signature and reference check, as with
-	/// another engine build or an already patched gate.
+	/// another engine build.
 	#[error("engine.dll does not contain the verified TF2 time-scale gate")]
 	UnsupportedEngine,
 }
 
-/// Finds the address of the single gate opcode to patch in `image`.
+/// Finds the single gate in `image`, as the verified code block around it.
 ///
-/// A signature match must read from `timescale_parent` and `cheats_parent`,
-/// the addresses of the variables' `m_pParent` fields, which must lie in
-/// `image`'s readable non-executable sections, and load a pointer from within
-/// those. Both rejection branches must target [`REJECT_OFFSET`] within the
-/// match's section. Fails unless exactly one match passes every check.
+/// A [`CHECK`] match must read `sv_cheats` from `cheats_parent` and
+/// `host_timescale` from `timescale_parent`, the addresses of the variables'
+/// `m_pParent` fields, which must lie in `image`'s readable non-executable
+/// sections, and load a pointer from within those. Its gate must branch to its
+/// load of the time scale. Within [`LEAD`] bytes before it, the routine must
+/// load `host_timescale` from `timescale_parent` into rcx, read its `m_fValue`,
+/// and end with a `jcc rel32` to the same rejection the demo check takes,
+/// within the match's section. Fails unless exactly one match passes every
+/// check. A match that passes every check but already holds [`REPLACEMENT`]
+/// at the gate is told apart as [`GateError::AlreadyBypassed`], and counts
+/// toward ambiguity.
 #[cfg(any(target_os = "windows", test))]
 fn find_gate(
 	image: &Image,
 	timescale_parent: usize,
 	cheats_parent: usize,
-) -> Result<usize, GateError> {
+) -> Result<Found, GateError> {
 	if !in_data(image, timescale_parent) || !in_data(image, cheats_parent) {
 		return Err(GateError::UnsupportedEngine);
 	}
@@ -262,9 +290,9 @@ fn find_gate(
 			continue;
 		};
 
-		for index in util::find_all(&section.bytes, &PATTERN) {
-			let Some(bytes) = index
-				.checked_add(PATTERN_LEN)
+		for index in util::find_all(&section.bytes, &CHECK) {
+			let Some(check) = index
+				.checked_add(CHECK_LEN)
 				.and_then(|end| section.bytes.get(index..end))
 			else {
 				continue;
@@ -272,32 +300,55 @@ fn find_gate(
 			let Some(address) = section.address.checked_add(index) else {
 				continue;
 			};
-			let Some(reject) = address.checked_add(REJECT_OFFSET) else {
+			let Some(reject) = util::relative(address, check, 30)
+				.filter(|reject| (section.address..section_end).contains(reject))
+			else {
 				continue;
 			};
 
-			if !(section.address..section_end).contains(&reject)
-				|| util::relative(address, bytes, 3) != Some(timescale_parent)
-				|| util::relative(address, bytes, 20) != Some(cheats_parent)
-				|| util::relative(address, bytes, 54) != Some(timescale_parent)
-				|| util::relative(address, bytes, 13) != Some(reject)
-				|| util::relative(address, bytes, 47) != Some(reject)
-				|| !util::relative(address, bytes, 33).is_some_and(|demo| in_data(image, demo))
+			// The gate must branch to the time scale's load, from rcx plus a
+			// byte displacement.
+			if check[GATE + 1] as usize != APPLY - GATE - 2
+				|| check[APPLY + 3] & 0xc7 != 0x41
+				|| util::relative(address, check, 3) != Some(cheats_parent)
+				|| util::relative(address, check, 37) != Some(timescale_parent)
+				|| !util::relative(address, check, 16).is_some_and(|demo| in_data(image, demo))
 			{
 				continue;
 			}
 
-			let Some(gate) = address.checked_add(PATCH_OFFSET) else {
+			let Some(lead) = (MIN_LEAD..=LEAD.min(index)).find(|&lead| {
+				sign_test(
+					&section.bytes[index - lead..index],
+					address - lead,
+					timescale_parent,
+					reject,
+				)
+			}) else {
 				continue;
 			};
 
-			if found.replace(gate).is_some() {
+			let opcode = check[GATE];
+			if opcode != ORIGINAL && opcode != REPLACEMENT {
+				continue;
+			}
+
+			let gate = Found {
+				start: address - lead,
+				len: lead + CHECK_LEN,
+				offset: lead + GATE,
+			};
+			if found.replace((gate, opcode)).is_some() {
 				return Err(GateError::AmbiguousGate);
 			}
 		}
 	}
 
-	found.ok_or(GateError::UnsupportedEngine)
+	match found {
+		Some((gate, ORIGINAL)) => Ok(gate),
+		Some(_) => Err(GateError::AlreadyBypassed),
+		None => Err(GateError::UnsupportedEngine),
+	}
 }
 
 /// Whether a pointer at `address` lies wholly in one of `image`'s readable
@@ -316,4 +367,30 @@ fn in_data(image: &Image, address: usize) -> bool {
 				.checked_add(section.bytes.len())
 				.is_some_and(|section_end| end <= section_end)
 	})
+}
+
+/// Whether `code`, at `address`, is the time scale's sign test that ends
+/// where [`CHECK`] starts: a `mov rcx, [rip+timescale]` from
+/// `timescale_parent`, then a read of `[rcx+0x54]` by `comiss` or `movss`,
+/// then anything up to a closing `jcc rel32` to `reject`.
+#[cfg(any(target_os = "windows", test))]
+fn sign_test(code: &[u8], address: usize, timescale_parent: usize, reject: usize) -> bool {
+	let Some(jcc) = code.len().checked_sub(6) else {
+		return false;
+	};
+	if !code.starts_with(&[0x48, 0x8b, 0x0d])
+		|| util::relative(address, code, 3) != Some(timescale_parent)
+	{
+		return false;
+	}
+	let (modrm, read_end) = match code.get(7..) {
+		Some([0x0f, 0x2f, modrm, 0x54, ..]) => (*modrm, 11),
+		Some([0xf3, 0x0f, 0x10, modrm, 0x54, ..]) => (*modrm, 12),
+		_ => return false,
+	};
+	modrm & 0xc7 == 0x41
+		&& read_end <= jcc
+		&& code[jcc] == 0x0f
+		&& code[jcc + 1] & 0xf0 == 0x80
+		&& util::relative(address, code, jcc + 2) == Some(reject)
 }
