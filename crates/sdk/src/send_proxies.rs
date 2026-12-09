@@ -452,7 +452,7 @@ impl SentValue<'_> {
 	}
 
 	/// Whether a property of `kind` has a single value, which a proxy sends.
-	const fn sendable(kind: PropKind) -> bool {
+	pub(crate) const fn sendable(kind: PropKind) -> bool {
 		matches!(
 			kind,
 			PropKind::Int
@@ -481,7 +481,7 @@ impl SentValue<'_> {
 	///
 	/// `out` must point to a writable value for a property of `kind`, which the
 	/// engine encodes while a string written lasts.
-	unsafe fn write(self, kind: PropKind, out: *mut sys::DVariant) {
+	pub(crate) unsafe fn write(self, kind: PropKind, out: *mut sys::DVariant) {
 		if self.kind() != kind {
 			return;
 		}

@@ -9,13 +9,27 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
+
+/// The highest address of user space on x86-64 with 4-level paging.
+const HIGHEST_MAPPING: usize = 0x7fff_ffff_f000;
+
+/// The lowest address new pages are placed at, Linux's default
+/// `vm.mmap_min_addr`.
+const LOWEST_MAPPING: usize = 0x10000;
 
 /// `mmap`'s flag for memory backed by no file.
 const MAP_ANONYMOUS: c_int = 0x20;
 
+/// `mmap`'s flag to map exactly at the address given, failing if anything is
+/// mapped there (Linux 4.17 and later; earlier kernels take it as a hint).
+const MAP_FIXED_NOREPLACE: c_int = 0x100000;
+
 /// `mmap`'s flag for memory no other process shares.
 const MAP_PRIVATE: c_int = 2;
+
+/// The size of a page.
+const PAGE: usize = 4096;
 
 /// `PROT_EXEC`: pages that may be executed.
 const PROT_EXEC: c_int = 4;
@@ -146,6 +160,7 @@ unsafe extern "C" {
 	) -> *mut c_void;
 
 	fn mprotect(address: *mut c_void, len: usize, protection: c_int) -> c_int;
+	fn munmap(address: *mut c_void, len: usize) -> c_int;
 }
 
 #[link(name = "dl")]
@@ -175,6 +190,82 @@ pub(super) fn allocate_pages(len: usize) -> io::Result<NonNull<u8>> {
 	// `MAP_FAILED` is the address -1.
 	if pages.addr() == usize::MAX {
 		return Err(io::Error::last_os_error());
+	}
+
+	NonNull::new(pages.cast()).ok_or_else(io::Error::last_os_error)
+}
+
+/// Allocates `len` bytes of fresh pages, readable and writable, which are
+/// never freed, whose every byte lies within `reach` bytes of `near`: as close
+/// to `near` as a gap between the process's mappings allows.
+///
+/// Fails with [`io::ErrorKind::OutOfMemory`] if no gap in reach has room, or
+/// with the OS's error if the mapping fails.
+pub(super) fn allocate_pages_near(
+	near: usize,
+	len: usize,
+	reach: usize,
+) -> io::Result<NonNull<u8>> {
+	let mut mappings = mappings()?;
+	mappings.sort_unstable_by_key(|mapping| mapping.0);
+
+	let low = near.saturating_sub(reach).max(LOWEST_MAPPING);
+	let high = near.saturating_add(reach).min(HIGHEST_MAPPING);
+	let mut best: Option<usize> = None;
+	let mut gap_start = LOWEST_MAPPING;
+
+	let gaps = mappings
+		.iter()
+		.map(|&(start, end, _)| {
+			let gap = (gap_start, start);
+			gap_start = gap_start.max(end);
+			gap
+		})
+		.collect::<Vec<_>>();
+
+	for (start, end) in gaps.into_iter().chain([(gap_start, HIGHEST_MAPPING)]) {
+		let first = start.max(low).next_multiple_of(PAGE);
+		let last = end
+			.min(high)
+			.checked_sub(len)
+			.map(|last| last - last % PAGE);
+
+		if let Some(last) = last.filter(|&last| last >= first) {
+			let candidate = near.clamp(first, last);
+			let candidate = candidate - candidate % PAGE;
+
+			if best.is_none_or(|best| candidate.abs_diff(near) < best.abs_diff(near)) {
+				best = Some(candidate);
+			}
+		}
+	}
+
+	let candidate = best.ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
+
+	// SAFETY: This maps new anonymous pages in a gap, and `MAP_FIXED_NOREPLACE`
+	// refuses to replace anything mapped there since.
+	let pages = unsafe {
+		mmap(
+			ptr::with_exposed_provenance_mut(candidate),
+			len,
+			PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+			-1,
+			0,
+		)
+	};
+
+	// `MAP_FAILED` is the address -1.
+	if pages.addr() == usize::MAX {
+		return Err(io::Error::last_os_error());
+	}
+
+	// A kernel older than `MAP_FIXED_NOREPLACE` takes the address as a hint,
+	// and may map elsewhere.
+	if pages.addr() != candidate {
+		// SAFETY: These are the pages just mapped, which nothing uses.
+		unsafe { munmap(pages, len) };
+		return Err(io::ErrorKind::OutOfMemory.into());
 	}
 
 	NonNull::new(pages.cast()).ok_or_else(io::Error::last_os_error)
@@ -313,6 +404,33 @@ pub(super) unsafe fn make_executable(address: NonNull<c_void>, len: usize) -> io
 	Ok(())
 }
 
+/// Each mapping of the process, from `/proc/self/maps`: its start, its end,
+/// and its protection as `PROT_*` flags.
+fn mappings() -> io::Result<Vec<(usize, usize, c_int)>> {
+	let maps = std::fs::read_to_string("/proc/self/maps")?;
+
+	Ok(maps
+		.lines()
+		.filter_map(|line| {
+			let mut fields = line.split_whitespace();
+			let (start, end) = fields.next()?.split_once('-')?;
+			let permissions = fields.next()?.as_bytes();
+
+			let protection = [(b'r', PROT_READ), (b'w', PROT_WRITE), (b'x', PROT_EXEC)]
+				.iter()
+				.enumerate()
+				.filter(|&(index, &(flag, _))| permissions.get(index) == Some(&flag))
+				.fold(0, |protection, (_, &(_, bit))| protection | bit);
+
+			Some((
+				usize::from_str_radix(start, 16).ok()?,
+				usize::from_str_radix(end, 16).ok()?,
+				protection,
+			))
+		})
+		.collect())
+}
+
 /// The address of the export `name` of the loaded module containing
 /// `address`, or `None` if no module contains it or the module does not
 /// export `name` itself. This never loads a library.
@@ -403,4 +521,53 @@ pub(super) fn program_headers(
 		base.checked_add(offset).ok_or(Error::InvalidImage)?,
 		entry_size * count,
 	)
+}
+
+/// Writes `bytes` over memory of a loaded module that its protection may
+/// forbid writing, such as code or a vtable: makes the pages writable, writes,
+/// and puts their protection back. x86-64 keeps instruction fetches coherent
+/// with writes, so nothing needs flushing.
+///
+/// Fails with [`io::ErrorKind::InvalidInput`] unless one mapping holds all the
+/// bytes.
+///
+/// # Safety
+///
+/// The `bytes.len()` bytes at `address` must belong to a module that stays
+/// loaded for the call, and no thread may execute, read or write them during
+/// the call, nor anything else on their pages that the change of protection
+/// could disturb.
+pub(super) unsafe fn write_protected(address: *mut u8, bytes: &[u8]) -> io::Result<()> {
+	let start = address.addr();
+	let end = start
+		.checked_add(bytes.len())
+		.ok_or(io::ErrorKind::InvalidInput)?;
+
+	let protection = mappings()?
+		.into_iter()
+		.find(|&(first, last, _)| first <= start && end <= last)
+		.map(|(_, _, protection)| protection)
+		.ok_or(io::ErrorKind::InvalidInput)?;
+
+	let pages = start - start % PAGE;
+	let pages_len = end.next_multiple_of(PAGE) - pages;
+	let pages = address.with_addr(pages).cast::<c_void>();
+
+	// SAFETY: As the caller promises, nothing on the pages runs or is accessed
+	// meanwhile.
+	if unsafe { mprotect(pages, pages_len, protection | PROT_WRITE) } != 0 {
+		return Err(io::Error::last_os_error());
+	}
+
+	for (offset, byte) in bytes.iter().enumerate() {
+		// SAFETY: The bytes are writable now, and nothing else accesses them.
+		unsafe { address.add(offset).write_volatile(*byte) };
+	}
+
+	// SAFETY: This puts back the protection the mapping had.
+	if unsafe { mprotect(pages, pages_len, protection) } != 0 {
+		return Err(io::Error::last_os_error());
+	}
+
+	Ok(())
 }

@@ -11,7 +11,7 @@
 #[path = "../tests/util/stub.rs"]
 mod tests;
 
-use super::platform::{allocate_pages, make_executable};
+use super::platform::{allocate_pages, allocate_pages_near, make_executable};
 use std::ffi::c_void;
 use std::io;
 use std::ptr::NonNull;
@@ -22,6 +22,11 @@ const INT3: u8 = 0xCC;
 
 /// `jmp qword ptr [rip + disp32]`, the bytes before the displacement.
 const JMP_RIP_INDIRECT: [u8; 2] = [0xFF, 0x25];
+
+/// How far from the address given to [`JumpStub::near`] a stub's pages may
+/// lie: well within the 2 GiB a 32-bit displacement reaches either way, so that
+/// code a few hundred MiB around that address reaches them too.
+const NEAR_REACH: usize = 0x6000_0000;
 
 /// The size of a page on x86-64 under both supported systems, which split
 /// code from data in a stub.
@@ -55,7 +60,12 @@ impl JumpStub {
 			return Err(io::ErrorKind::Unsupported.into());
 		}
 
-		let pages = allocate_pages(2 * PAGE)?;
+		Self::in_pages(allocate_pages(2 * PAGE)?, target)
+	}
+
+	/// Writes a stub that jumps to `target` into the two fresh, writable
+	/// pages at `pages`.
+	fn in_pages(pages: NonNull<u8>, target: NonNull<c_void>) -> io::Result<Self> {
 		let code = pages.as_ptr();
 
 		// SAFETY: The second page, of the two just allocated.
@@ -85,6 +95,20 @@ impl JumpStub {
 			// SAFETY: The slot is initialized, and its pages are never freed.
 			target: unsafe { &*slot },
 		})
+	}
+
+	/// Allocates a stub that jumps to `target`, close enough to `near` that
+	/// a `call` or `jmp` with a 32-bit displacement at `near` reaches it, such
+	/// as one in a module's code that is patched to call the stub.
+	///
+	/// Fails if no free memory lies close enough, if the system refuses to
+	/// allocate or protect the stub's pages, and always under Miri.
+	pub fn near(target: NonNull<c_void>, near: usize) -> io::Result<Self> {
+		if cfg!(miri) {
+			return Err(io::ErrorKind::Unsupported.into());
+		}
+
+		Self::in_pages(allocate_pages_near(near, 2 * PAGE, NEAR_REACH)?, target)
 	}
 
 	/// The address to call: the stub's code, which jumps to its target.

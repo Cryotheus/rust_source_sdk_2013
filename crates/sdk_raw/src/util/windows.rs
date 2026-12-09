@@ -8,6 +8,9 @@ use std::ptr::NonNull;
 
 const _: () = assert!(size_of::<MemoryInformation>() == 48);
 
+/// The granularity at which Windows places new allocations.
+const ALLOCATION_GRANULARITY: usize = 0x10000;
+
 /// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`: `GetModuleHandleExW`'s name is
 /// an address in the module, not its name.
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 4;
@@ -21,6 +24,9 @@ const MAX_MODULE_PATH: usize = 32768;
 
 /// `MEM_COMMIT`: `VirtualAlloc` backs the pages with memory.
 const MEM_COMMIT: u32 = 0x1000;
+
+/// `MEM_FREE`: `VirtualQuery`'s state of addresses nothing reserved.
+const MEM_FREE: u32 = 0x10000;
 
 /// `MEM_RESERVE`: `VirtualAlloc` reserves the pages' addresses.
 const MEM_RESERVE: u32 = 0x2000;
@@ -186,6 +192,83 @@ pub(super) fn allocate_pages(len: usize) -> io::Result<NonNull<u8>> {
 	let pages = unsafe {
 		VirtualAlloc(
 			std::ptr::null_mut(),
+			len,
+			MEM_COMMIT | MEM_RESERVE,
+			PAGE_READWRITE,
+		)
+	};
+
+	NonNull::new(pages.cast()).ok_or_else(io::Error::last_os_error)
+}
+
+/// Allocates `len` bytes of fresh pages, readable and writable, which are
+/// never freed, whose every byte lies within `reach` bytes of `near`: as close
+/// to `near` as a free region allows.
+///
+/// Fails with [`io::ErrorKind::OutOfMemory`] if no free region in reach has
+/// room, or with the OS's error if the allocation fails.
+pub(super) fn allocate_pages_near(
+	near: usize,
+	len: usize,
+	reach: usize,
+) -> io::Result<NonNull<u8>> {
+	let low = near.saturating_sub(reach).max(ALLOCATION_GRANULARITY);
+	let high = near.saturating_add(reach);
+	let mut best: Option<usize> = None;
+	let mut address = low;
+
+	while address < high {
+		let mut information = MaybeUninit::<MemoryInformation>::uninit();
+
+		// SAFETY: VirtualQuery dereferences nothing at the address, and the
+		// output has the verified Windows x64 MEMORY_BASIC_INFORMATION layout.
+		if unsafe {
+			VirtualQuery(
+				address as *const c_void,
+				information.as_mut_ptr(),
+				size_of::<MemoryInformation>(),
+			)
+		} != size_of::<MemoryInformation>()
+		{
+			break;
+		}
+
+		// SAFETY: A successful VirtualQuery initialized the whole structure.
+		let information = unsafe { information.assume_init() };
+		let start = information.base as usize;
+		let end = start.saturating_add(information.region_size);
+
+		if information.state == MEM_FREE {
+			let first = start.next_multiple_of(ALLOCATION_GRANULARITY).max(low);
+			let last = end
+				.min(high)
+				.checked_sub(len)
+				.map(|last| last - last % ALLOCATION_GRANULARITY);
+
+			if let Some(last) = last.filter(|&last| last >= first) {
+				let candidate = near.clamp(first, last);
+				let candidate = candidate - candidate % ALLOCATION_GRANULARITY;
+
+				if best.is_none_or(|best| candidate.abs_diff(near) < best.abs_diff(near)) {
+					best = Some(candidate);
+				}
+			}
+		}
+
+		if end <= address {
+			break;
+		}
+
+		address = end;
+	}
+
+	let candidate = best.ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
+
+	// SAFETY: This reserves pages at a free address, touching no existing
+	// memory; Windows refuses if the address was taken meanwhile.
+	let pages = unsafe {
+		VirtualAlloc(
+			candidate as *mut c_void,
 			len,
 			MEM_COMMIT | MEM_RESERVE,
 			PAGE_READWRITE,
@@ -406,4 +489,31 @@ pub(super) fn snapshot(module: &Module) -> Result<Image, Error> {
 		});
 	}
 	Ok(Image { base, sections })
+}
+
+/// Writes `bytes` over memory of a loaded module that its protection may
+/// forbid writing, such as code or a vtable: makes the pages writable, writes,
+/// puts their protection back, and has instruction fetches see the bytes.
+///
+/// # Safety
+///
+/// The `bytes.len()` bytes at `address` must belong to a module that stays
+/// loaded for the call, and no thread may execute, read or write them during
+/// the call.
+pub(super) unsafe fn write_protected(address: *mut u8, bytes: &[u8]) -> io::Result<()> {
+	let location = address.cast_const().cast::<c_void>();
+
+	// SAFETY: As the caller promises, nothing runs from the pages meanwhile.
+	let old = unsafe { protect(location, bytes.len(), PAGE_EXECUTE_READWRITE) }?;
+
+	for (offset, byte) in bytes.iter().enumerate() {
+		// SAFETY: The bytes are writable now, and nothing else accesses them.
+		unsafe { address.add(offset).write_volatile(*byte) };
+	}
+
+	// SAFETY: This puts back the protection Windows reported for the pages.
+	let restored = unsafe { protect(location, bytes.len(), old) };
+
+	flush_instruction_cache(location, bytes.len())?;
+	restored.map(drop)
 }

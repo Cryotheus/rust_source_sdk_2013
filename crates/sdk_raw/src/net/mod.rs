@@ -4,6 +4,7 @@
 pub mod events;
 pub mod incoming;
 pub mod outgoing;
+pub mod per_viewer;
 
 use std::ffi::c_int;
 

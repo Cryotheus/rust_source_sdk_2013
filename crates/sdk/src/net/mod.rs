@@ -8,13 +8,15 @@
 //! [`ValveEngine::net_channel`](crate::interfaces::ValveEngine::net_channel)
 //! returns a client's channel. Typed messages are in [`messages`]; any other
 //! message can be sent as a [`messages::Raw`]. [`outgoing`] reads what the
-//! engine itself sends.
+//! engine itself sends. [`per_viewer`] changes what each client receives of
+//! an entity's networked variables.
 
 pub mod cheats;
 pub mod events;
 pub mod incoming;
 pub mod messages;
 pub mod outgoing;
+pub mod per_viewer;
 pub mod steam_voice;
 
 #[cfg(test)]
