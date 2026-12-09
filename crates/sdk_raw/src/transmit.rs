@@ -146,6 +146,27 @@ pub unsafe fn clear_edict_bit(bits: *mut u8, index: c_int) -> bool {
 	before & mask != 0
 }
 
+/// Marks one edict in a live `CBitVec<MAX_EDICTS>`, returning whether it was
+/// not marked yet. Null sets and out-of-range indices leave the set unchanged.
+///
+/// # Safety
+///
+/// As for [`clear_edict_bit`].
+pub unsafe fn set_edict_bit(bits: *mut u8, index: c_int) -> bool {
+	if bits.is_null() || !(0..MAX_EDICTS).contains(&index) {
+		return false;
+	}
+	let index = index.cast_unsigned() as usize;
+	// SAFETY: The index is within the live set promised by the caller.
+	let word = unsafe { bits.cast::<u32>().add(index / 32) };
+	// SAFETY: The caller supplies exclusive main-thread access to this word.
+	let before = unsafe { word.read() };
+	let mask = 1 << (index % 32);
+	// SAFETY: As for the read. Other bits are preserved.
+	unsafe { word.write(before | mask) };
+	before & mask == 0
+}
+
 /// Whether the `CBitVec<MAX_EDICTS>` at `bits`, such as a
 /// `CCheckTransmitInfo`'s `m_pTransmitEdict`, has the bit of the edict
 /// `index` set. An index outside the edict table has none.

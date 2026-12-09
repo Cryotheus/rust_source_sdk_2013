@@ -29,6 +29,15 @@
 //! team, change the packed state too, such as by sending another value
 //! through the property's send proxy for a while.
 //!
+//! # Triggers
+//!
+//! The client sets some things up from an entity's state once, such as
+//! effects drawn in its team's colours as they start, and keeps them while
+//! the property changes after. An override installed
+//! [with triggers](PerViewerOverride::install_with_triggers) tells its
+//! callback when a write carries any of them, or brings the entity into the
+//! client's view, so that it can send the value such setups should see.
+//!
 //! # Restoring
 //!
 //! Dropping the last override undoes the patches. A plugin drops its
@@ -110,6 +119,31 @@ impl PerViewerOverride {
 	where
 		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
 	{
+		Self::install_with_triggers(server, prop, &[], callback)
+	}
+
+	/// Installs as [`Self::install`] does, and has [`Viewed::triggered`] tell
+	/// the callback whether a write carries any of `triggers`, of any class,
+	/// or brings the entity into the client's view. A trigger that is a
+	/// nested table stands for every property in it.
+	pub fn install_with_triggers<F>(
+		server: Server<'_>,
+		prop: SendProp<'_>,
+		triggers: &[SendProp<'_>],
+		callback: F,
+	) -> Result<Self, PerViewerError>
+	where
+		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
+	{
+		let mut trigger_props = Vec::new();
+
+		for &trigger in triggers {
+			collect_props(trigger, &mut trigger_props);
+		}
+
+		trigger_props.sort_unstable();
+		trigger_props.dedup();
+
 		let name = || prop.name().to_string_lossy().into_owned();
 		let kind = prop.kind();
 
@@ -130,11 +164,20 @@ impl PerViewerOverride {
 				return false;
 			};
 
+			// SAFETY: This is the call the handler was given, and the iterator
+			// is used while it runs.
+			let triggered = call.entering
+				|| (!trigger_props.is_empty()
+					&& unsafe { call.written_props() }
+						.any(|written| trigger_props.binary_search(&written.addr()).is_ok()));
+
 			let viewed = Viewed {
 				entity_index,
 				viewer: usize::try_from(call.viewer)
 					.ok()
 					.and_then(NonZeroUsize::new),
+				entering: call.entering,
+				triggered,
 			};
 
 			match callback(viewed) {
@@ -220,18 +263,50 @@ impl Drop for PerViewerOverride {
 pub struct Viewed {
 	entity_index: usize,
 	viewer: Option<NonZeroUsize>,
+	entering: bool,
+	triggered: bool,
 }
 
 impl Viewed {
+	/// Whether the entity enters the client's view with this write: the
+	/// client creates it, or takes it up again after it lay dormant, from every
+	/// property this write carries.
+	pub const fn entering(self) -> bool {
+		self.entering
+	}
+
 	/// The edict index of the entity whose property is written.
 	pub const fn entity_index(self) -> usize {
 		self.entity_index
+	}
+
+	/// Whether this write carries any of the override's triggers, or brings
+	/// the entity into the client's view (see
+	/// [`PerViewerOverride::install_with_triggers`]).
+	pub const fn triggered(self) -> bool {
+		self.triggered
 	}
 
 	/// The entity index of the player of the client written to, or `None` for
 	/// a write that is no game client's, such as SourceTV's or a demo's.
 	pub const fn viewer(self) -> Option<NonZeroUsize> {
 		self.viewer
+	}
+}
+
+/// Adds the address of `prop`, or of every property a nested table holds,
+/// to `props`, as the engine's flattened tables list them.
+fn collect_props(prop: SendProp<'_>, props: &mut Vec<usize>) {
+	match prop.kind() {
+		PropKind::DataTable => {
+			if let Some(table) = prop.data_table() {
+				for nested in table.props() {
+					collect_props(nested, props);
+				}
+			}
+		}
+
+		_ => props.push(prop.as_ptr().addr()),
 	}
 }
 

@@ -270,6 +270,27 @@ impl<'s> TransmitCheck<'s> {
 		unsafe { sdk_raw::transmit::has_edict_bit(sent, index) }
 	}
 
+	/// Sends `edict`'s entity in this client's snapshot, wherever it is, as
+	/// its `ShouldTransmit` would by deciding so for this client, and returns
+	/// whether it was not marked as sent yet. A free edict, and one sent to no
+	/// client ([`TransmitState::DontSend`]), are left out.
+	///
+	/// Call after the game's `CheckTransmit`. Only the edict is marked, not the
+	/// entities it depends on, such as the one it moves with: send those too,
+	/// or only entities that move with none, such as players. This changes
+	/// only the current snapshot, never the entity's transmit flags.
+	pub fn send(self, edict: Edict<'_>) -> bool {
+		if edict.is_free() || edict.transmit_state() == TransmitState::DontSend {
+			return false;
+		}
+
+		// SAFETY: As for `withhold`.
+		let sent = unsafe { (&raw const (*self.as_ptr()).m_pTransmitEdict).read() };
+
+		// SAFETY: As for `withhold`; the raw helper bounds the index.
+		unsafe { sdk_raw::transmit::set_edict_bit(sent, edict.index()) }
+	}
+
 	/// The entity indices marked in the finished snapshot, including marks
 	/// made for parents and other dependencies absent from the candidate list.
 	/// No engine storage escapes the callback scope; the bits are read as the

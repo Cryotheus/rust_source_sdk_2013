@@ -335,6 +335,24 @@ pub struct ViewerCall {
 	/// Where the handler writes the value to send, as the member of the
 	/// `DVariant` that matches the property's type: zeroed, with `m_Type` set.
 	pub value: *mut sys::DVariant,
+
+	/// Whether the entity enters the client's view with this write, which
+	/// carries every property that differs from the entity's baseline: the
+	/// client creates the entity, or takes it up again after it lay dormant.
+	pub entering: bool,
+
+	/// The table written, whose flattened properties [`Self::written`]
+	/// indexes.
+	pub table: *const sys::SendTable,
+
+	/// The flattened indices of the properties the engine writes, sorted,
+	/// [`Self::written_count`] of them: those that changed since the client's
+	/// last update, or differ from the baseline as the entity enters its view.
+	/// The slots' own properties are added to them after.
+	pub written: *const c_int,
+
+	/// How many indices [`Self::written`] holds.
+	pub written_count: c_int,
 }
 
 thread_local! {
@@ -442,6 +460,34 @@ impl TableIndex {
 			table: AtomicPtr::new(ptr::null_mut()),
 			index: AtomicU32::new(UNSET),
 		}
+	}
+}
+
+impl ViewerCall {
+	/// The properties the engine writes, as [`Self::written`] lists them.
+	///
+	/// # Safety
+	///
+	/// The call must be the one a handler was given, and the iterator used
+	/// only while the handler runs.
+	pub unsafe fn written_props(&self) -> impl Iterator<Item = *const sys::SendProp> + '_ {
+		let count = usize::try_from(self.written_count).unwrap_or(0);
+
+		let list = if self.written.is_null() || count == 0 {
+			&[][..]
+		} else {
+			// SAFETY: As the caller promises, the engine's list of `count`
+			// indices lives while the handler runs.
+			unsafe { slice::from_raw_parts(self.written, count) }
+		};
+
+		list.iter().filter_map(move |&index| {
+			let index = u32::try_from(index).ok()?;
+
+			// SAFETY: The engine writes a precalculated table, which lives
+			// while the handler runs.
+			unsafe { flat_prop(self.table, index) }
+		})
 	}
 }
 
@@ -814,7 +860,7 @@ pub unsafe fn resolve(factory: CreateInterfaceFn) -> Option<EngineSites> {
 ///
 /// # Safety
 ///
-/// The arguments must be those the engine passed to
+/// The arguments but `entering` must be those the engine passed to
 /// `SendTable_WritePropList`.
 unsafe fn rewrite(
 	table: *const sys::SendTable,
@@ -823,6 +869,7 @@ unsafe fn rewrite(
 	object_id: c_int,
 	props: *const c_int,
 	count: c_int,
+	entering: bool,
 ) -> Option<Rewritten> {
 	let entity = usize::try_from(object_id).ok()?;
 
@@ -899,6 +946,10 @@ unsafe fn rewrite(
 			viewer,
 			object_id,
 			value: &raw mut value,
+			entering,
+			table,
+			written: list.as_ptr(),
+			written_count: list.len() as c_int,
 		};
 
 		// SAFETY: `add` leaked the box, which `remove` frees only while no
@@ -1121,7 +1172,18 @@ unsafe extern "C" fn write_all_delta_props(
 	};
 
 	// SAFETY: As the engine's own function calls it.
-	unsafe { write_prop_list(table, to, to_bits, out, object_id, props.as_ptr(), count) };
+	unsafe {
+		write_props(
+			table,
+			to,
+			to_bits,
+			out,
+			object_id,
+			props.as_ptr(),
+			count,
+			true,
+		)
+	};
 
 	count
 }
@@ -1152,8 +1214,7 @@ unsafe extern "C" fn write_delta_entities(
 }
 
 /// Called in place of `SendTable_WritePropList` where the engine writes an
-/// update of an entity a client has: writes the entity through
-/// [`rewrite`], or as the engine gave it.
+/// update of an entity a client has: writes it through [`write_props`].
 unsafe extern "C" fn write_prop_list(
 	table: *const sys::SendTable,
 	state: *const c_void,
@@ -1163,12 +1224,35 @@ unsafe extern "C" fn write_prop_list(
 	props: *const c_int,
 	count: c_int,
 ) {
+	// SAFETY: The arguments are the engine's.
+	unsafe { write_props(table, state, bits, out, object_id, props, count, false) };
+}
+
+/// Writes the properties `props` lists of an entity, as
+/// `SendTable_WritePropList` does: through [`rewrite`], or as the engine gave
+/// them. `entering` tells whether the entity enters the client's view.
+///
+/// # Safety
+///
+/// The arguments but `entering` must be those the engine passes to
+/// `SendTable_WritePropList`.
+#[expect(clippy::too_many_arguments, reason = "the engine's arguments")]
+unsafe fn write_props(
+	table: *const sys::SendTable,
+	state: *const c_void,
+	bits: c_int,
+	out: *mut sys::bf_write,
+	object_id: c_int,
+	props: *const c_int,
+	count: c_int,
+	entering: bool,
+) {
 	// SAFETY: `install` stored `SendTable_WritePropList`.
 	let original: WritePropListFn = unsafe { function(&WRITE_PROP_LIST) };
 
-	// SAFETY: The arguments are the engine's.
+	// SAFETY: As the caller promises.
 	let rewritten = catch_unwind(AssertUnwindSafe(|| unsafe {
-		rewrite(table, state, bits, object_id, props, count)
+		rewrite(table, state, bits, object_id, props, count, entering)
 	}));
 
 	let rewritten = match rewritten {
