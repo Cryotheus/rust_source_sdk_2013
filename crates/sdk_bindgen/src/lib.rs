@@ -144,6 +144,7 @@ const ROOT_TYPES: &[&str] = &[
 	"ICvar",
 	"IEngineTrace",
 	"IEngineSound",
+	"ISoundEmitterSystemBase",
 	"INetworkStringTableContainer",
 	"IServerPluginHelpers",
 	"IVModelInfo",

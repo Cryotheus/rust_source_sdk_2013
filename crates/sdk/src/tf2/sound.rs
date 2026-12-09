@@ -40,15 +40,21 @@
 mod tests;
 
 use crate::entities::Entity;
-use crate::interfaces::engine_sound::SoundFlags;
+
+use crate::interfaces::engine_sound::{
+	Channel, SoundEmission, SoundError, SoundFlags, SoundSource,
+};
+
 use crate::interfaces::game_event::CreateEventError;
 use crate::net::EncodeError;
 use crate::net::events::{self, SendEventError};
+use crate::server::Module;
 use crate::tf2::game_events::GameEventId;
 use crate::tf2::script_binding::{self as binding, BindingError};
 use crate::user_messages::Recipients;
 use crate::{Game, InterfaceError, Server};
-use std::ffi::{CStr, c_int};
+use sdk_raw::vcall;
+use std::ffi::{CStr, CString, c_int};
 
 /// The `team` of a `teamplay_broadcast_audio` event that clients on every team
 /// play.
@@ -170,6 +176,30 @@ impl From<BindingError> for PrecacheError {
 			BindingError::Rejected => Self::Rejected,
 		}
 	}
+}
+
+/// Why a sound could not be stopped for the requested clients.
+#[derive(Debug, thiserror::Error)]
+pub enum StopError {
+	/// The engine lacks an interface needed to look up or send a sound.
+	#[error(transparent)]
+	Interface(#[from] InterfaceError),
+
+	/// The sound entry specifies a channel the engine cannot send.
+	#[error("the sound entry specifies unsupported channel {0}")]
+	InvalidChannel(c_int),
+
+	/// The sound entry declares several waves but has no wave list.
+	#[error("the sound entry has no storage for its waves")]
+	MissingWaves,
+
+	/// The server does not run TF2.
+	#[error("game sounds require a TF2 server")]
+	NotTf2,
+
+	/// The engine could not send a stop for this source.
+	#[error(transparent)]
+	Sound(#[from] SoundError),
 }
 
 /// Plays a sound to every client `recipients` names, from the client's own
@@ -369,6 +399,124 @@ pub fn precache_script_sound(server: Server<'_>, name: &CStr) -> Result<(), Prec
 			&mut [binding::string(name)],
 			binding::VOID,
 		)?;
+	}
+
+	Ok(())
+}
+
+/// Copies the entry's waves before emitting anything. A sound hook can
+/// reload the sound scripts and invalidate the emitter's storage.
+fn script_samples(
+	server: Server<'_>,
+	name: &CStr,
+) -> Result<Option<(Channel, Vec<CString>)>, StopError> {
+	let emitter = server
+		.find_interface::<sys::ISoundEmitterSystemBase>(Module::Engine, c"VSoundEmitter002")?
+		.as_ptr();
+
+	// SAFETY: TF2 obtains this exact singleton from the same factory in
+	// CServerGameDLL::DLLInit. Both lookups only read the sound registry.
+	let index = unsafe { vcall!(emitter => ISoundEmitterSystemBase_GetSoundIndex(name.as_ptr())) };
+	// SAFETY: The emitter accepts the index it just returned, including its
+	// own invalid-index sentinel for a missing entry.
+	if !unsafe { vcall!(emitter => ISoundEmitterSystemBase_IsValidIndex(index)) } {
+		return Ok(None);
+	}
+
+	// SAFETY: The index was returned by this emitter in the same callback.
+	let params =
+		unsafe { vcall!(emitter => ISoundEmitterSystemBase_InternalGetParametersForSound(index)) };
+	if params.is_null() {
+		return Ok(None);
+	}
+
+	// SAFETY: The emitter owns these packed fields. As in
+	// CSoundParametersInternal::GetSoundNames, one SoundFile is stored inside
+	// the pointer field itself. Only a list with multiple waves is indirect.
+	let (raw_channel, count) = unsafe { (c_int::from((*params).channel), (*params).m_nSoundNames) };
+	if count == 0 {
+		return Ok(None);
+	}
+
+	let channel = Channel::from_raw(raw_channel).ok_or(StopError::InvalidChannel(raw_channel))?;
+	// SAFETY: Count is nonzero. The emitter keeps this entry alive during
+	// lookup, and GetSoundNames uses this inline/indirect representation.
+	let files = unsafe {
+		let storage = &raw const (*params).m_pSoundNames;
+		if count == 1 {
+			storage.cast::<sys::SoundFile>()
+		} else {
+			storage.read_unaligned().cast_const()
+		}
+	};
+	if files.is_null() {
+		return Err(StopError::MissingWaves);
+	}
+
+	let count = usize::from(count);
+	let mut samples = Vec::with_capacity(count);
+
+	for i in 0..count {
+		// SAFETY: The list has count packed SoundFiles. GetWaveName reads a
+		// symbol from the same emitter and returns its null-terminated name.
+		let mut symbol = unsafe { (&raw const (*files.add(i)).symbol).read_unaligned() };
+		// SAFETY: The aligned symbol copy outlives this lookup in its emitter.
+		let wave =
+			unsafe { vcall!(emitter => ISoundEmitterSystemBase_GetWaveName(&raw mut symbol)) };
+		if !wave.is_null() {
+			// SAFETY: A successful lookup returns a live NUL-terminated wave name.
+			samples.push(unsafe { CStr::from_ptr(wave) }.to_owned());
+		}
+	}
+
+	Ok(Some((channel, samples)))
+}
+
+/// Stops a game sound from `entity` for exactly `recipients`. Raw samples and
+/// sentences use `sample_channel`. A sound script entry supplies its own
+/// channel and can name several waves, any of which a client may be playing.
+/// An unknown entry has no waves to stop. This sends to the clients through
+/// the engine. TF2's game-layer microphone relays do not see these stops.
+pub fn stop_sound(
+	server: Server<'_>,
+	recipients: &Recipients,
+	entity: Entity<'_>,
+	sample_channel: Channel,
+	name: &CStr,
+) -> Result<(), StopError> {
+	if server.game() != Game::TeamFortress2 {
+		return Err(StopError::NotTf2);
+	}
+
+	if recipients.is_empty() || name.is_empty() {
+		return Ok(());
+	}
+
+	let engine = server.engine_sound()?;
+	let stop = |channel, sample: &CStr| {
+		let emission = SoundEmission {
+			channel,
+			flags: SoundFlags::STOP,
+			..SoundEmission::new(sample, SoundSource::Entity(entity))
+		};
+
+		engine.emit_sound(recipients, &emission)
+	};
+
+	// CSoundEmitterSystem::EmitSound recognizes extensions anywhere in the
+	// name, including after a sound modifier, and ! identifies a sentence.
+	let bytes = name.to_bytes();
+
+	if bytes.starts_with(b"!")
+		|| bytes
+			.windows(4)
+			.any(|part| part.eq_ignore_ascii_case(b".wav") || part.eq_ignore_ascii_case(b".mp3"))
+	{
+		stop(sample_channel, name)?;
+	} else if let Some((channel, samples)) = script_samples(server, name)? {
+		for sample in samples {
+			stop(channel, &sample)?;
+		}
 	}
 
 	Ok(())

@@ -38,3 +38,65 @@ const _: () = {
         "Offset of field: CSoundParameters::delay_msec",
     ][::std::mem::offset_of!(CSoundParameters, delay_msec) - 160usize];
 };
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    [
+        "Size of CSoundParametersInternal",
+    ][::std::mem::size_of::<CSoundParametersInternal>() - 36usize];
+    [
+        "Alignment of CSoundParametersInternal",
+    ][::std::mem::align_of::<CSoundParametersInternal>() - 1usize];
+    [
+        "Offset of field: CSoundParametersInternal::m_pSoundNames",
+    ][::std::mem::offset_of!(CSoundParametersInternal, m_pSoundNames) - 0usize];
+    [
+        "Offset of field: CSoundParametersInternal::m_pConvertedNames",
+    ][::std::mem::offset_of!(CSoundParametersInternal, m_pConvertedNames) - 8usize];
+    [
+        "Offset of field: CSoundParametersInternal::m_nSoundNames",
+    ][::std::mem::offset_of!(CSoundParametersInternal, m_nSoundNames) - 16usize];
+    [
+        "Offset of field: CSoundParametersInternal::m_nConvertedNames",
+    ][::std::mem::offset_of!(CSoundParametersInternal, m_nConvertedNames) - 18usize];
+    [
+        "Offset of field: CSoundParametersInternal::volume",
+    ][::std::mem::offset_of!(CSoundParametersInternal, volume) - 20usize];
+    [
+        "Offset of field: CSoundParametersInternal::soundlevel",
+    ][::std::mem::offset_of!(CSoundParametersInternal, soundlevel) - 24usize];
+    [
+        "Offset of field: CSoundParametersInternal::pitch",
+    ][::std::mem::offset_of!(CSoundParametersInternal, pitch) - 28usize];
+    [
+        "Offset of field: CSoundParametersInternal::channel",
+    ][::std::mem::offset_of!(CSoundParametersInternal, channel) - 30usize];
+    [
+        "Offset of field: CSoundParametersInternal::delay_msec",
+    ][::std::mem::offset_of!(CSoundParametersInternal, delay_msec) - 32usize];
+    [
+        "Offset of field: CSoundParametersInternal::reserved",
+    ][::std::mem::offset_of!(CSoundParametersInternal, reserved) - 35usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    [
+        "Size of ISoundEmitterSystemBase",
+    ][::std::mem::size_of::<ISoundEmitterSystemBase>() - 8usize];
+    [
+        "Alignment of ISoundEmitterSystemBase",
+    ][::std::mem::align_of::<ISoundEmitterSystemBase>() - 8usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SoundFile"][::std::mem::size_of::<SoundFile>() - 4usize];
+    ["Alignment of SoundFile"][::std::mem::align_of::<SoundFile>() - 1usize];
+    [
+        "Offset of field: SoundFile::symbol",
+    ][::std::mem::offset_of!(SoundFile, symbol) - 0usize];
+    [
+        "Offset of field: SoundFile::gender",
+    ][::std::mem::offset_of!(SoundFile, gender) - 2usize];
+    [
+        "Offset of field: SoundFile::available",
+    ][::std::mem::offset_of!(SoundFile, available) - 3usize];
+};

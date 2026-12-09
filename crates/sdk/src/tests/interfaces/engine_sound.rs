@@ -205,6 +205,43 @@ fn emissions_reach_the_engine_as_its_arguments() {
 	});
 }
 
+#[cfg(feature = "tf2")]
+#[test]
+fn game_sound_stops_keep_raw_samples_and_reach_every_chosen_slot() {
+	use crate::server::Module;
+	use crate::test_support::server::{export, mock_server};
+	use crate::tf2::sound;
+
+	let mut engine = MockEngineSound::new();
+	let mut train = MockEntity::new(5);
+	let scope = ();
+	let server = mock_server(&scope);
+	let listeners = recipients(&[1, 3], false);
+	let samples = [c")cart/roll_\xff.WaV", c"*`custom.MP3", c"!42"];
+	export(
+		Module::Engine,
+		EngineSound::VERSION,
+		&raw mut *engine.interface,
+	);
+	set_networking(null_mut(), edict(5));
+
+	for sample in samples {
+		sound::stop_sound(server, &listeners, train.entity(), Channel::STATIC, sample)
+			.expect("a direct sample needs no sound emitter");
+	}
+
+	let emitted = EMITTED.take();
+	assert_eq!(emitted.len(), samples.len());
+	for (stop, sample) in emitted.iter().zip(samples) {
+		assert_eq!(stop.sample.as_c_str(), sample);
+		assert_eq!(stop.recipients, [1, 3]);
+		assert_eq!(stop.entity, 5);
+		assert_eq!(stop.channel, Channel::STATIC.to_raw());
+		assert_eq!(stop.flags, SoundFlags::STOP.bits());
+	}
+	set_networking(null_mut(), null_mut());
+}
+
 /// `IEngineSound::EmitSound`, without float attenuation, which records its
 /// arguments.
 unsafe extern "C" fn emit_sound(

@@ -14,6 +14,15 @@
 #[allow(unused_imports)]
 use super::super::super::super::__bindgen_prelude::*;
 
+pub type gender_t = ::std::os::raw::c_int;
+pub type pitch_interval_t = __BindgenOpaqueArray<[u8; 2usize]>;
+pub type soundlevel_interval_t = __BindgenOpaqueArray<[u8; 4usize]>;
+pub type volume_interval_t = __BindgenOpaqueArray<[u8; 4usize]>;
+
+pub const gender_t_GENDER_FEMALE: gender_t = 2;
+pub const gender_t_GENDER_MALE: gender_t = 1;
+pub const gender_t_GENDER_NONE: gender_t = 0;
+
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct CSoundParameters {
@@ -27,6 +36,417 @@ pub struct CSoundParameters {
 	pub count: ::std::os::raw::c_int,
 	pub soundname: [::std::os::raw::c_char; 128usize],
 	pub delay_msec: ::std::os::raw::c_int,
+}
+
+#[repr(C, packed)]
+pub struct CSoundParametersInternal {
+	pub m_pSoundNames: *mut SoundFile,
+	pub m_pConvertedNames: *mut SoundFile,
+	pub m_nSoundNames: uint16,
+	pub m_nConvertedNames: uint16,
+	pub volume: volume_interval_t,
+	pub soundlevel: soundlevel_interval_t,
+	pub pitch: pitch_interval_t,
+	pub channel: uint16,
+	pub delay_msec: uint16,
+	pub _bitfield_1: __BindgenBitfieldUnit<[u8; 1usize]>,
+	pub reserved: byte,
+}
+
+impl CSoundParametersInternal {
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn had_missing_wave_files_raw(this: *const Self) -> bool {
+		unsafe {
+			::std::mem::transmute(
+				<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_get_const::<1usize, 1u8>(
+					::std::ptr::addr_of!((*this)._bitfield_1),
+				) as u8,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn m_bShouldPreload_raw(this: *const Self) -> bool {
+		unsafe {
+			::std::mem::transmute(
+				<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_get_const::<3usize, 1u8>(
+					::std::ptr::addr_of!((*this)._bitfield_1),
+				) as u8,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn new_bitfield_1(
+		play_to_owner_only: bool,
+		had_missing_wave_files: bool,
+		uses_gender_token: bool,
+		m_bShouldPreload: bool,
+	) -> __BindgenBitfieldUnit<[u8; 1usize]> {
+		let mut __bindgen_bitfield_unit: __BindgenBitfieldUnit<[u8; 1usize]> = Default::default();
+		__bindgen_bitfield_unit.set_const::<0usize, 1u8>({
+			let play_to_owner_only: u8 = unsafe { ::std::mem::transmute(play_to_owner_only) };
+			play_to_owner_only as u64
+		});
+		__bindgen_bitfield_unit.set_const::<1usize, 1u8>({
+			let had_missing_wave_files: u8 =
+				unsafe { ::std::mem::transmute(had_missing_wave_files) };
+			had_missing_wave_files as u64
+		});
+		__bindgen_bitfield_unit.set_const::<2usize, 1u8>({
+			let uses_gender_token: u8 = unsafe { ::std::mem::transmute(uses_gender_token) };
+			uses_gender_token as u64
+		});
+		__bindgen_bitfield_unit.set_const::<3usize, 1u8>({
+			let m_bShouldPreload: u8 = unsafe { ::std::mem::transmute(m_bShouldPreload) };
+			m_bShouldPreload as u64
+		});
+		__bindgen_bitfield_unit
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn play_to_owner_only_raw(this: *const Self) -> bool {
+		unsafe {
+			::std::mem::transmute(
+				<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_get_const::<0usize, 1u8>(
+					::std::ptr::addr_of!((*this)._bitfield_1),
+				) as u8,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn set_had_missing_wave_files_raw(this: *mut Self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_set_const::<1usize, 1u8>(
+				::std::ptr::addr_of_mut!((*this)._bitfield_1),
+				val as u64,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn set_m_bShouldPreload_raw(this: *mut Self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_set_const::<3usize, 1u8>(
+				::std::ptr::addr_of_mut!((*this)._bitfield_1),
+				val as u64,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn set_play_to_owner_only_raw(this: *mut Self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_set_const::<0usize, 1u8>(
+				::std::ptr::addr_of_mut!((*this)._bitfield_1),
+				val as u64,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn set_uses_gender_token_raw(this: *mut Self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_set_const::<2usize, 1u8>(
+				::std::ptr::addr_of_mut!((*this)._bitfield_1),
+				val as u64,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub unsafe fn uses_gender_token_raw(this: *const Self) -> bool {
+		unsafe {
+			::std::mem::transmute(
+				<__BindgenBitfieldUnit<[u8; 1usize]>>::raw_get_const::<2usize, 1u8>(
+					::std::ptr::addr_of!((*this)._bitfield_1),
+				) as u8,
+			)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn had_missing_wave_files(&self) -> bool {
+		unsafe { ::std::mem::transmute(self._bitfield_1.get_const::<1usize, 1u8>() as u8) }
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn m_bShouldPreload(&self) -> bool {
+		unsafe { ::std::mem::transmute(self._bitfield_1.get_const::<3usize, 1u8>() as u8) }
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn play_to_owner_only(&self) -> bool {
+		unsafe { ::std::mem::transmute(self._bitfield_1.get_const::<0usize, 1u8>() as u8) }
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn set_had_missing_wave_files(&mut self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			self._bitfield_1.set_const::<1usize, 1u8>(val as u64)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn set_m_bShouldPreload(&mut self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			self._bitfield_1.set_const::<3usize, 1u8>(val as u64)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn set_play_to_owner_only(&mut self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			self._bitfield_1.set_const::<0usize, 1u8>(val as u64)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn set_uses_gender_token(&mut self, val: bool) {
+		unsafe {
+			let val: u8 = ::std::mem::transmute(val);
+			self._bitfield_1.set_const::<2usize, 1u8>(val as u64)
+		}
+	}
+
+	#[inline]
+	#[allow(unnecessary_transmutes)]
+	pub fn uses_gender_token(&self) -> bool {
+		unsafe { ::std::mem::transmute(self._bitfield_1.get_const::<2usize, 1u8>() as u8) }
+	}
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ISoundEmitterSystemBase {
+	pub vtable_: *const ISoundEmitterSystemBase__bindgen_vtable,
+}
+
+#[repr(C)]
+pub struct ISoundEmitterSystemBase__bindgen_vtable {
+	pub ISoundEmitterSystemBase_Connect:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase, arg2: CreateInterfaceFn) -> bool,
+	pub ISoundEmitterSystemBase_Disconnect:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase),
+	pub ISoundEmitterSystemBase_QueryInterface: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+	)
+		-> *mut ::std::os::raw::c_void,
+	pub ISoundEmitterSystemBase_Init:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase) -> InitReturnVal_t,
+	pub ISoundEmitterSystemBase_Shutdown: unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase),
+	pub ISoundEmitterSystemBase_ModInit:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase) -> bool,
+	pub ISoundEmitterSystemBase_ModShutdown:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase),
+	pub ISoundEmitterSystemBase_GetSoundIndex: unsafe extern "C" fn(
+		arg1: *const ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+	) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_IsValidIndex: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: ::std::os::raw::c_int,
+	) -> bool,
+	pub ISoundEmitterSystemBase_GetSoundCount:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_GetSoundName: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: ::std::os::raw::c_int,
+	)
+		-> *const ::std::os::raw::c_char,
+	pub ISoundEmitterSystemBase_GetParametersForSound: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *mut CSoundParameters,
+		arg4: gender_t,
+		arg5: bool,
+	) -> bool,
+	pub ISoundEmitterSystemBase_GetWaveName: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *mut CUtlSymbol,
+	)
+		-> *const ::std::os::raw::c_char,
+	/// C++ returns `::CUtlSymbol` by value. `arg2` is the hidden result pointer: the callee constructs the result in the uninitialized storage it points to, and returns it.
+	pub ISoundEmitterSystemBase_AddWaveName: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *mut CUtlSymbol,
+		arg3: *const ::std::os::raw::c_char,
+	) -> *mut CUtlSymbol,
+	pub ISoundEmitterSystemBase_LookupSoundLevel: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+	) -> soundlevel_t,
+	pub ISoundEmitterSystemBase_GetWavFileForSound1:
+		unsafe extern "C" fn(
+			arg1: *mut ISoundEmitterSystemBase,
+			arg2: *const ::std::os::raw::c_char,
+			arg3: gender_t,
+		) -> *const ::std::os::raw::c_char,
+	pub ISoundEmitterSystemBase_GetWavFileForSound:
+		unsafe extern "C" fn(
+			arg1: *mut ISoundEmitterSystemBase,
+			arg2: *const ::std::os::raw::c_char,
+			arg3: *const ::std::os::raw::c_char,
+		) -> *const ::std::os::raw::c_char,
+	pub ISoundEmitterSystemBase_CheckForMissingWavFiles:
+		unsafe extern "C" fn(
+			arg1: *mut ISoundEmitterSystemBase,
+			arg2: bool,
+		) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_GetSourceFileForSound:
+		unsafe extern "C" fn(
+			arg1: *const ISoundEmitterSystemBase,
+			arg2: ::std::os::raw::c_int,
+		) -> *const ::std::os::raw::c_char,
+	pub ISoundEmitterSystemBase_First:
+		unsafe extern "C" fn(arg1: *const ISoundEmitterSystemBase) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_Next: unsafe extern "C" fn(
+		arg1: *const ISoundEmitterSystemBase,
+		arg2: ::std::os::raw::c_int,
+	) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_InvalidIndex:
+		unsafe extern "C" fn(arg1: *const ISoundEmitterSystemBase) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_InternalGetParametersForSound:
+		unsafe extern "C" fn(
+			arg1: *mut ISoundEmitterSystemBase,
+			arg2: ::std::os::raw::c_int,
+		) -> *mut CSoundParametersInternal,
+	pub ISoundEmitterSystemBase_AddSound: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *const ::std::os::raw::c_char,
+		arg4: *const CSoundParametersInternal,
+	) -> bool,
+	pub ISoundEmitterSystemBase_RemoveSound: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+	),
+	pub ISoundEmitterSystemBase_MoveSound: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *const ::std::os::raw::c_char,
+	),
+	pub ISoundEmitterSystemBase_RenameSound: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *const ::std::os::raw::c_char,
+	),
+	pub ISoundEmitterSystemBase_UpdateSoundParameters: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *const CSoundParametersInternal,
+	),
+	pub ISoundEmitterSystemBase_GetNumSoundScripts:
+		unsafe extern "C" fn(arg1: *const ISoundEmitterSystemBase) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_GetSoundScriptName:
+		unsafe extern "C" fn(
+			arg1: *const ISoundEmitterSystemBase,
+			arg2: ::std::os::raw::c_int,
+		) -> *const ::std::os::raw::c_char,
+	pub ISoundEmitterSystemBase_IsSoundScriptDirty: unsafe extern "C" fn(
+		arg1: *const ISoundEmitterSystemBase,
+		arg2: ::std::os::raw::c_int,
+	) -> bool,
+	pub ISoundEmitterSystemBase_FindSoundScript: unsafe extern "C" fn(
+		arg1: *const ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+	) -> ::std::os::raw::c_int,
+	pub ISoundEmitterSystemBase_SaveChangesToSoundScript:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase, arg2: ::std::os::raw::c_int),
+	pub ISoundEmitterSystemBase_ExpandSoundNameMacros: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *mut CSoundParametersInternal,
+		arg3: *const ::std::os::raw::c_char,
+	),
+	pub ISoundEmitterSystemBase_GetActorGender: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+	) -> gender_t,
+	pub ISoundEmitterSystemBase_GenderExpandString1: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: gender_t,
+		arg3: *const ::std::os::raw::c_char,
+		arg4: *mut ::std::os::raw::c_char,
+		arg5: ::std::os::raw::c_int,
+	),
+	pub ISoundEmitterSystemBase_GenderExpandString: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *const ::std::os::raw::c_char,
+		arg4: *mut ::std::os::raw::c_char,
+		arg5: ::std::os::raw::c_int,
+	),
+	pub ISoundEmitterSystemBase_IsUsingGenderToken: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+	) -> bool,
+	pub ISoundEmitterSystemBase_GetManifestFileTimeChecksum:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase) -> ::std::os::raw::c_uint,
+	pub ISoundEmitterSystemBase_AddSoundOverrides: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: bool,
+	),
+	pub ISoundEmitterSystemBase_ClearSoundOverrides:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase),
+	pub ISoundEmitterSystemBase_GetParametersForSoundEx: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *mut HSOUNDSCRIPTHANDLE,
+		arg4: *mut CSoundParameters,
+		arg5: gender_t,
+		arg6: bool,
+	) -> bool,
+	pub ISoundEmitterSystemBase_LookupSoundLevelByHandle: unsafe extern "C" fn(
+		arg1: *mut ISoundEmitterSystemBase,
+		arg2: *const ::std::os::raw::c_char,
+		arg3: *mut HSOUNDSCRIPTHANDLE,
+	) -> soundlevel_t,
+	pub ISoundEmitterSystemBase_ReloadSoundEntriesInList:
+		unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase, arg2: *mut IFileList),
+	pub ISoundEmitterSystemBase_Flush: unsafe extern "C" fn(arg1: *mut ISoundEmitterSystemBase),
+}
+
+#[repr(C, packed)]
+#[derive(Debug, Copy, Clone)]
+pub struct SoundFile {
+	pub symbol: CUtlSymbol,
+	pub gender: byte,
+	pub available: byte,
+}
+
+/// Opaque: bindgen cannot express this record's C++ layout, so only its size and alignment are kept.
+///
+/// Generated as fields, its Rust alignment is 2, but C++ says 1.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct sound_interval_t {
+	pub _address: u8,
 }
 
 include!("layout_assertions.rs");

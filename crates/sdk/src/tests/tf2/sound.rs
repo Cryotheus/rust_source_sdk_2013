@@ -73,6 +73,14 @@ struct Decoded {
 	player: i16,
 }
 
+/// The mock emitter owns a single entry whose packed wave list the test can
+/// switch between TF2's inline and indirect representations.
+#[repr(C)]
+struct MockEmitter {
+	interface: sys::ISoundEmitterSystemBase,
+	params: sys::CSoundParametersInternal,
+}
+
 #[test]
 fn broadcasts_go_to_each_recipient_with_a_player_and_a_channel() {
 	let (_engine_vtable, mut engine) = mock_engine();
@@ -680,6 +688,103 @@ unsafe extern "C" fn serialize_event(
 	}
 }
 
+unsafe extern "C" fn sound_index(
+	_: *const sys::ISoundEmitterSystemBase,
+	name: *const c_char,
+) -> c_int {
+	// SAFETY: The caller passes a live C string.
+	if unsafe { CStr::from_ptr(name) } == c"Cart.Roll" {
+		1
+	} else {
+		65535
+	}
+}
+
+unsafe extern "C" fn sound_parameters(
+	emitter: *mut sys::ISoundEmitterSystemBase,
+	index: c_int,
+) -> *mut sys::CSoundParametersInternal {
+	assert_eq!(index, 1);
+	// SAFETY: Only the test's MockEmitter installs this method, with its
+	// interface as the first field.
+	unsafe { &raw mut (*emitter.cast::<MockEmitter>()).params }
+}
+
+#[test]
+fn stopping_an_entry_resolves_its_own_channel_and_every_wave() {
+	// SAFETY: The mock table holds only function pointers. Each installed
+	// method uses its generated signature, and no other method is called.
+	let vtable = unsafe {
+		mock_vtable::<sys::ISoundEmitterSystemBase__bindgen_vtable>(
+			unexpected_call as *const (),
+			|vtable| {
+				(&raw mut (*vtable).ISoundEmitterSystemBase_GetSoundIndex).write(sound_index);
+				(&raw mut (*vtable).ISoundEmitterSystemBase_IsValidIndex).write(valid_sound_index);
+				(&raw mut (*vtable).ISoundEmitterSystemBase_InternalGetParametersForSound)
+					.write(sound_parameters);
+				(&raw mut (*vtable).ISoundEmitterSystemBase_GetWaveName).write(wave_name);
+			},
+		)
+	};
+	let mut emitter = Box::new(MockEmitter {
+		interface: sys::ISoundEmitterSystemBase {
+			vtable_: &raw const *vtable,
+		},
+		// SAFETY: The packed parameters contain numbers, flags, and nullable pointers.
+		params: unsafe { std::mem::zeroed() },
+	});
+	let mut waves = [23, 42].map(|id| sys::SoundFile {
+		symbol: sys::CUtlSymbol { m_Id: id },
+		gender: 0,
+		available: 1,
+	});
+	let scope = ();
+	let server = mock_server(&scope);
+	export(Module::Engine, c"VSoundEmitter002", &raw mut *emitter);
+
+	assert!(
+		script_samples(server, c"Missing")
+			.expect("the emitter accepts the lookup")
+			.is_none()
+	);
+	assert!(
+		script_samples(server, c"Cart.Roll")
+			.expect("the emitter exposes the cart entry")
+			.is_none()
+	);
+
+	emitter.params.channel = Channel::ITEM.to_raw() as u16;
+	emitter.params.m_nSoundNames = 1;
+	// SAFETY: TF2 stores a single packed SoundFile in the pointer field.
+	unsafe {
+		(&raw mut emitter.params.m_pSoundNames)
+			.cast::<sys::SoundFile>()
+			.write_unaligned(waves[0])
+	};
+	assert_eq!(
+		script_samples(server, c"Cart.Roll").expect("the emitter exposes the cart entry"),
+		Some((Channel::ITEM, vec![c")items/cart_rolling.wav".to_owned()]))
+	);
+
+	emitter.params.m_nSoundNames = 2;
+	emitter.params.m_pSoundNames = null_mut();
+	assert!(matches!(
+		script_samples(server, c"Cart.Roll"),
+		Err(StopError::MissingWaves)
+	));
+	emitter.params.m_pSoundNames = waves.as_mut_ptr();
+	assert_eq!(
+		script_samples(server, c"Cart.Roll").expect("the emitter exposes the cart entry"),
+		Some((
+			Channel::ITEM,
+			vec![
+				c")items/cart_rolling.wav".to_owned(),
+				c"*custom/roll.mp3".to_owned()
+			]
+		))
+	);
+}
+
 #[test]
 fn the_longest_sound_name_fills_a_game_event_message() {
 	let (_engine_vtable, mut engine) = mock_engine();
@@ -721,4 +826,20 @@ unsafe extern "C" fn unknown_base_entity(
 	unknown: *mut sys::IServerUnknown,
 ) -> *mut sys::CBaseEntity {
 	unknown.cast()
+}
+
+unsafe extern "C" fn valid_sound_index(_: *mut sys::ISoundEmitterSystemBase, index: c_int) -> bool {
+	index == 1
+}
+
+unsafe extern "C" fn wave_name(
+	_: *mut sys::ISoundEmitterSystemBase,
+	symbol: *mut sys::CUtlSymbol,
+) -> *const c_char {
+	// SAFETY: The caller passes a live, aligned copy of a wave symbol.
+	match unsafe { (*symbol).m_Id } {
+		23 => c")items/cart_rolling.wav".as_ptr(),
+		42 => c"*custom/roll.mp3".as_ptr(),
+		_ => std::ptr::null(),
+	}
 }

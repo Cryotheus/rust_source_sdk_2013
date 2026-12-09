@@ -27,6 +27,12 @@ pub const MaterialPropertyTypes_t_MATERIAL_PROPERTY_REFLECTIVITY: MaterialProper
 
 #[repr(C)]
 #[derive(Debug)]
+pub struct IFileList {
+	_unused: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug)]
 pub struct IMesh {
 	_unused: [u8; 0],
 }
