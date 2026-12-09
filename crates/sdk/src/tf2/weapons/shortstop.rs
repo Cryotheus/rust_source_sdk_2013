@@ -4,10 +4,14 @@ use super::Weapon;
 
 use crate::raw::{
 	tf2::virtuals::ITEM_POST_FRAME_SLOT,
-	util::{Image, SignaturePattern, sig},
+	util::{Image, SignaturePattern, pattern, sig},
 };
 
 use crate::{Server, entities::Entity, sys};
+
+/// How far past the end of the witness's load of the deadline its reset may
+/// start. Each build seen so far resets within 0x40 bytes.
+const WITNESS_WINDOW: usize = 0x50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ShortstopError {
@@ -37,10 +41,17 @@ impl ShortstopLayout {
 		std::mem::offset_of!(sys::CTFPistol_ScoutPrimary, m_flPushTime)
 	}
 
-	/// Validates the class RTTI and a unique native method witness before
-	/// accepting its private field. A previously installed virtual hook may
-	/// remain in the slot; the original code must still match exactly.
-	/// Unknown builds fail closed. Call once while loading.
+	/// Validates the class RTTI and a unique native witness of the private field
+	/// before accepting it. A previously installed virtual hook may remain in the
+	/// slot, so the original code is searched for in the whole image rather than
+	/// read through the slot. Unknown builds fail closed. Call once while loading.
+	///
+	/// The witness is `ItemPostFrame`'s load of the deadline at the generated
+	/// offset, followed closely by its call of `Push` and its reset of the
+	/// deadline to -1 at the same offset, as `CTFPistol_ScoutPrimary::ItemPostFrame`
+	/// does. Only the offset, the instructions' kinds and their order are
+	/// required: TF2's December 2026 builds changed the registers, branches and
+	/// call displacements in between, which broke exact byte patterns.
 	pub fn load(server: Server<'_>) -> Result<Self, ShortstopError> {
 		// SAFETY: The callback keeps the module containing the server factory
 		// loaded while its executable/readable sections are copied.
@@ -49,41 +60,39 @@ impl ShortstopLayout {
 		image
 			.primary_vtable("CTFPistol_ScoutPrimary", ITEM_POST_FRAME_SLOT)
 			.ok_or(ShortstopError::Class)?;
-		let (prefix, native_offset): (&[SignaturePattern], _) = if cfg!(target_os = "windows") {
-			(
-				&sig![0x40 0x53 0x48 0x83 0xec 0x20 0xf3 0x0f 0x10 0x81 0xe0 0x09 0 0 0x48 0x8b 0xd9 0x0f 0x2f 0x05 ? ? ? ? 0x76 0x1c 0x48 0x8b 0x05 ? ? ? ? 0x0f 0x2f 0x40 0x0c 0x73 0x0f 0xe8 0x94 0 0 0 0xc7 0x83 0xe0 0x09 0 0 0 0 0x80 0xbf],
-				0x9e0,
-			)
-		} else {
-			// Both builds load the deadline and reset it to -1 after Push.
-			// The compiler changed the intervening time comparison and branch
-			// instructions without moving the reset block at +0x30.
-			(
-				&sig![0xf3 0x0f 0x10 0x87 0x08 0x0a 0 0 0x0f 0x2f 0x05 ? ? ? ? 0x76 ? 0x48 0x8d 0x05 ? ? ? ? 0x48 0x8b 0 ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? 0x55 0x48 0x89 0xe5 0x48 0x83 0xec 0x10 0x48 0x89 0x7d 0xf8 0xe8 0x6f 0xf6 0xff 0xff 0x48 0x8b 0x7d 0xf8 0xc7 0x87 0x08 0x0a 0 0 0 0 0x80 0xbf],
-				0xa08,
-			)
-		};
-		Self::witness(&image, prefix, native_offset)
+		Self::witness(
+			&image,
+			Self::generated_offset(),
+			cfg!(target_os = "windows"),
+		)
 	}
 
-	fn witness(
-		image: &Image,
-		signature: &[SignaturePattern],
-		native_offset: usize,
-	) -> Result<Self, ShortstopError> {
-		// KHook retains virtual dispatchers after removing their callbacks.
-		// Inspect the unique original executable code even when the slot has
-		// been interposed.
-		// Class RTTI validation above still requires an executable slot entry.
-		if image.unique(signature, 1).is_none() {
-			return Err(ShortstopError::Witness);
+	fn witness(image: &Image, offset: usize, windows: bool) -> Result<Self, ShortstopError> {
+		let offset_bytes = u32::try_from(offset)
+			.map_err(|_| ShortstopError::Layout)?
+			.to_le_bytes()
+			.map(SignaturePattern::Exact);
+		let (head, tail) = witness_patterns(offset_bytes, windows);
+		let mut found = 0;
+		for section in image.sections.iter().filter(|section| section.executable) {
+			let bytes = section.bytes.as_slice();
+			for start in 0..bytes.len().saturating_sub(head.len()) {
+				if !pattern(&bytes[start..], &head) {
+					continue;
+				}
+				let after = start + head.len();
+				let window = &bytes[after..bytes.len().min(after + WITNESS_WINDOW + tail.len())];
+				if (0..window.len().saturating_sub(tail.len() - 1))
+					.any(|at| pattern(&window[at..], &tail))
+				{
+					found += 1;
+				}
+			}
 		}
-		if native_offset != Self::generated_offset() {
-			return Err(ShortstopError::Layout);
+		match found {
+			1 => Ok(Self { offset }),
+			_ => Err(ShortstopError::Witness),
 		}
-		Ok(Self {
-			offset: native_offset,
-		})
 	}
 
 	/// Reads the native scheduled deadline, including -1 when no shove is due.
@@ -104,46 +113,97 @@ impl ShortstopLayout {
 	}
 }
 
+/// The witness's load of the deadline and its reset of the deadline to -1, with
+/// `offset`'s little-endian bytes in place of the displacement.
+fn witness_patterns(
+	offset: [SignaturePattern; 4],
+	windows: bool,
+) -> (Vec<SignaturePattern>, Vec<SignaturePattern>) {
+	// The -1.0 the deadline is reset to.
+	let unscheduled = sig![0x00 0x00 0x80 0xbf];
+	if windows {
+		// push rbx; sub rsp, 0x20; movss xmm?, [rcx + offset]; mov rbx, rcx
+		let head = [
+			&sig![0x40 0x53 0x48 0x83 0xec 0x20 0xf3 0x0f 0x10 ?][..],
+			&offset,
+			&sig![0x48 0x8b 0xd9],
+		]
+		.concat();
+		// call Push; mov dword [rbx + offset], -1.0
+		let tail = [&sig![0xe8 ? ? ? ? 0xc7 0x83][..], &offset, &unscheduled].concat();
+		(head, tail)
+	} else {
+		// movss xmm0, [rdi + offset]
+		let head = [&sig![0xf3 0x0f 0x10 0x87][..], &offset].concat();
+		// mov dword [rdi + offset], -1.0
+		let tail = [&sig![0xc7 0x87][..], &offset, &unscheduled].concat();
+		(head, tail)
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use crate::raw::util::Section;
 
+	/// TF2's 64-bit Windows `ItemPostFrame` of 9 December 2026, with the
+	/// deadline at 0x9e0.
+	const WINDOWS: [u8; 54] = [
+		0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0xf3, 0x0f, 0x10, 0x89, 0xe0, 0x09, 0x00, 0x00, 0x48,
+		0x8b, 0xd9, 0x0f, 0x2f, 0x0d, 0x58, 0xef, 0x17, 0x00, 0x76, 0x20, 0x48, 0x8b, 0x05, 0x9f,
+		0x85, 0x67, 0x00, 0xf3, 0x0f, 0x10, 0x40, 0x0c, 0x0f, 0x2f, 0xc1, 0x76, 0x0f, 0xe8, 0x90,
+		0x00, 0x00, 0x00, 0xc7, 0x83, 0xe0, 0x09, 0x00, 0x00,
+	];
+
 	#[test]
-	fn interposed_slot_preserves_native_layout_proof_but_unknown_or_ambiguous_code_does_not() {
-		let native = [0xf3, 0x0f, 0x10, 0x87, 0x08, 0x0a, 0, 0];
-		let mut image = Image {
+	fn a_reset_too_far_from_the_load_or_a_second_witness_is_refused() {
+		let mut far = windows_code();
+		far.splice(0x40 + 17..0x40 + 17, vec![0x90; WITNESS_WINDOW]);
+		assert!(ShortstopLayout::witness(&image(far), 0x9e0, true).is_err());
+
+		let mut twice = windows_code();
+		twice.extend(windows_code());
+		assert!(ShortstopLayout::witness(&image(twice), 0x9e0, true).is_err());
+	}
+
+	fn image(code: Vec<u8>) -> Image {
+		Image {
 			base: 0x1000,
-			sections: vec![
-				Section {
-					address: 0x1000,
-					bytes: native.to_vec(),
-					executable: true,
-					writable: false,
-				},
-				// A virtual slot now points at an executable hook dispatcher.
-				Section {
-					address: 0x2000,
-					bytes: 0x3000usize.to_ne_bytes().to_vec(),
-					executable: false,
-					writable: false,
-				},
-				Section {
-					address: 0x3000,
-					bytes: vec![0xcc; 16],
-					executable: true,
-					writable: false,
-				},
-			],
-		};
-		assert_ne!(image.read(0x3000, native.len()), Some(native.as_slice()));
-		let offset = ShortstopLayout::generated_offset();
-		let signature = sig![0xf3 0x0f 0x10 0x87 0x08 0x0a 0 0];
-		assert!(ShortstopLayout::witness(&image, &signature, offset).is_ok());
-		assert!(ShortstopLayout::witness(&image, &signature, offset + 4).is_err());
-		image.sections[0].bytes[0] = 0x90;
-		assert!(ShortstopLayout::witness(&image, &signature, offset).is_err());
-		image.sections[0].bytes = native.repeat(2);
-		assert!(ShortstopLayout::witness(&image, &signature, offset).is_err());
+			sections: vec![Section {
+				address: 0x1000,
+				bytes: code,
+				executable: true,
+				writable: false,
+			}],
+		}
+	}
+
+	#[test]
+	fn the_deadline_is_accepted_only_at_the_offset_the_code_loads_and_resets() {
+		let code = windows_code();
+		assert!(ShortstopLayout::witness(&image(code.clone()), 0x9e0, true).is_ok());
+		assert!(ShortstopLayout::witness(&image(code.clone()), 0x9e4, true).is_err());
+		// Linux's instructions are not Windows'.
+		assert!(ShortstopLayout::witness(&image(code), 0x9e0, false).is_err());
+	}
+
+	#[test]
+	fn the_linux_witness_needs_the_load_and_the_reset() {
+		let mut code = vec![0xcc; 0x20];
+		code.extend_from_slice(&[0xf3, 0x0f, 0x10, 0x87, 0x08, 0x0a, 0x00, 0x00]);
+		code.extend(vec![0x90; 0x30]);
+		code.extend_from_slice(&[0xc7, 0x87, 0x08, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x80, 0xbf]);
+		code.extend(vec![0xcc; 0x20]);
+		assert!(ShortstopLayout::witness(&image(code.clone()), 0xa08, false).is_ok());
+		code[0x20 + 8 + 0x30 + 9] = 0x3f;
+		assert!(ShortstopLayout::witness(&image(code), 0xa08, false).is_err());
+	}
+
+	fn windows_code() -> Vec<u8> {
+		let mut code = vec![0xcc; 0x40];
+		code.extend_from_slice(&WINDOWS);
+		code.extend_from_slice(&[0x00, 0x00, 0x80, 0xbf]);
+		code.extend(vec![0xcc; 0x40]);
+		code
 	}
 }
