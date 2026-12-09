@@ -297,7 +297,8 @@ const CLASS_ITEM_CLASSES: [(&CStr, [Option<&CStr>; 9]); 8] = [
 static DETAILS: OnceLock<bool> = OnceLock::new();
 
 /// Whether the [checked definitions' models](CHECKED_MODELS) read as the
-/// shipped schema has them, once a schema with all of them was read.
+/// shipped schema has them, once a schema with all of them was read (see
+/// [`ItemSchema::player_model`]).
 static MODELS: OnceLock<bool> = OnceLock::new();
 
 /// Whether the definition's item-type token layout passed its checks.
@@ -464,58 +465,39 @@ impl<'s> ItemDefinition<'s> {
 			.and_then(|item_class| class_item_class(item_class, class)))
 	}
 
-	/// The model the definition's items show on a player of `class`, as the
-	/// game picks it for an item without a style: the definition's model for
-	/// that class (`model_player_per_class`), or else its model for every class
-	/// (`model_player`). `None` for a definition with neither, such as one whose
-	/// models only its styles name. A style an item has can show another model.
+	/// The definition's own key values (`m_pKVItem`), as the game merged them
+	/// with their prefabs, or `None` if it keeps none or they are not named
+	/// for `index`, the definition's index, as its own are. Their pointer is
+	/// the first field after the definition's virtual table, which a game
+	/// update that moves the definition's other fields leaves in place.
 	///
-	/// It is read from the definition's own key values (`m_pKVItem`), as the
-	/// game read it, since the game's `CTFItemDefinition` was found not laid
-	/// out as the bindings say (Bravo, 2026-12-09); a per-class model the game
-	/// formats from a base name is formatted alike, and owned.
+	/// # Safety
 	///
-	/// Fails with [`ItemSchemaError::UnsupportedLayout`] unless the models of a
-	/// few definitions the shipped schema fixes read as it has them.
-	#[doc(alias(
-		"m_pKVItem",
-		"m_pszPlayerDisplayModel",
-		"GetPlayerDisplayModel",
-		"model_player",
-		"model_player_per_class"
-	))]
-	pub fn player_model(
-		self,
-		class: PlayerClass,
-	) -> Result<Option<Cow<'s, CStr>>, ItemSchemaError> {
-		match MODELS.get() {
-			// SAFETY: The schema keeps its definition through the callback, and the
-			// layout of its models was checked.
-			Some(true) => Ok(unsafe { self.read_player_model(class) }),
+	/// The definition is one the schema keeps through the callback, with its
+	/// key values.
+	unsafe fn key_values(self, index: u16) -> Option<KeyValues<'s>> {
+		// SAFETY: The caller vouches for the definition.
+		let item = unsafe { (&raw const (*self.raw.as_ptr()).m_pKVItem).read() };
+		// SAFETY: The definition's own key values, kept unchanged while the
+		// schema lives, if the pointer is where the bindings say; their name is
+		// checked before anything else of them is read.
+		let item = unsafe { KeyValues::from_raw(NonNull::new(item)?) };
 
-			_ => Err(ItemSchemaError::UnsupportedLayout),
-		}
+		// Key values named for another definition are no definition's own.
+		(item.name()?.to_bytes() == index.to_string().as_bytes()).then_some(item)
 	}
 
 	/// Reads the model the definition's items show on a player of `class` (see
-	/// [`Self::player_model`]).
+	/// [`ItemSchema::player_model`]), or `None` if its key values are not its
+	/// own.
 	///
 	/// # Safety
 	///
 	/// The schema keeps the definition, with its key values, through the
 	/// callback.
-	unsafe fn read_player_model(self, class: PlayerClass) -> Option<Cow<'s, CStr>> {
-		// SAFETY: The caller vouches for the definition, whose key values the
-		// schema keeps with it.
-		let item = unsafe { (&raw const (*self.raw.as_ptr()).m_pKVItem).read() };
-		// SAFETY: As above: the definition's own key values, as the game merged
-		// them with their prefabs, kept unchanged while the schema lives.
-		let item = unsafe { KeyValues::from_raw(NonNull::new(item)?) };
-
-		// Key values named for another definition are no definition's own.
-		if item.name()?.to_bytes() != self.index().to_string().as_bytes() {
-			return None;
-		}
+	unsafe fn read_player_model(self, index: u16, class: PlayerClass) -> Option<Cow<'s, CStr>> {
+		// SAFETY: The caller vouches for the definition.
+		let item = unsafe { self.key_values(index) }?;
 
 		let model = |model: Option<&'s CStr>| model.filter(|model| !model.is_empty());
 
@@ -936,14 +918,6 @@ impl<'s> ItemSchema<'s> {
 			ITEM_TYPES.set(checked).ok();
 		}
 
-		// The models on players are checked apart too, being in the TF2 part of
-		// the definitions.
-		if MODELS.get().is_none()
-			&& let Ok(Some(checked)) = schema.check_models()
-		{
-			MODELS.set(checked).ok();
-		}
-
 		// Equip masks are checked apart too: a missing or incompatible mask
 		// layout must never turn into an unrestricted item.
 		if EQUIP_REGIONS.get().is_none()
@@ -955,6 +929,80 @@ impl<'s> ItemSchema<'s> {
 		Ok(schema)
 	}
 
+	/// The model the items of the definition `index` show on a player of
+	/// `class`, as the game picks it for an item without a style: the
+	/// definition's model for that class (`model_player_per_class`, one the
+	/// game formats from a base name formatted alike), or else its model for
+	/// every class (`model_player`). `None` for a definition the schema lacks,
+	/// or one with neither model, such as one whose models only its styles
+	/// name. A style an item has can show another model.
+	///
+	/// It reads the definition's own key values (`m_pKVItem`), as the game read
+	/// them, and so needs none of the layout checks of [`Self::new`]: a game
+	/// update that moves the definitions' other fields, as TF2's of 2026-12-09
+	/// did, leaves it working.
+	///
+	/// Fails with [`ItemSchemaError::Generation`] as [`Self::new`] does, and
+	/// with [`ItemSchemaError::UnsupportedLayout`] unless the models of a few
+	/// definitions the shipped schema fixes read as it has them.
+	#[doc(alias(
+		"m_pKVItem",
+		"m_pszPlayerDisplayModel",
+		"GetPlayerDisplayModel",
+		"model_player",
+		"model_player_per_class"
+	))]
+	pub fn player_model(
+		server: Server<'s>,
+		index: ItemDefinitionIndex,
+		class: PlayerClass,
+	) -> Result<Option<Cow<'s, CStr>>, ItemSchemaError> {
+		let schema = Self::unchecked(server)?;
+
+		let checked = match MODELS.get() {
+			Some(&checked) => checked,
+
+			None => match schema.check_models()? {
+				// A schema missing a checked definition says nothing yet.
+				None => return Err(ItemSchemaError::UnsupportedLayout),
+
+				Some(checked) => {
+					MODELS.set(checked).ok();
+					checked
+				}
+			},
+		};
+
+		if !checked {
+			return Err(ItemSchemaError::UnsupportedLayout);
+		}
+
+		let Some(definition) = schema.find(index.get())? else {
+			return Ok(None);
+		};
+
+		// SAFETY: The definition is the schema's, live through the callback, and
+		// reading its models was checked.
+		Ok(unsafe { definition.read_player_model(index.get(), class) })
+	}
+
+	/// The item schema the server runs, for what reads it without the layout
+	/// checks of [`Self::new`].
+	fn unchecked(server: Server<'s>) -> Result<Self, ItemSchemaError> {
+		if server.game() != Game::TeamFortress2 {
+			return Err(ItemSchemaError::NotTf2);
+		}
+
+		// SAFETY: As for `new`.
+		let generation = unsafe { ItemGeneration::cached(server.game_server_factory().as_raw()) }?;
+
+		Ok(Self {
+			generation,
+			_scope: PhantomData,
+			_not_thread_safe: PhantomData,
+		})
+	}
+
 	/// Whether the [checked definitions' models](CHECKED_MODELS) read as the
 	/// shipped schema has them, or `None` if the schema lacks one of them.
 	fn check_models(self) -> Result<Option<bool>, ItemSchemaError> {
@@ -964,7 +1012,7 @@ impl<'s> ItemSchema<'s> {
 			};
 
 			// SAFETY: The definition is the schema's, live through the callback.
-			if unsafe { definition.read_player_model(class) }.as_deref() != Some(model) {
+			if unsafe { definition.read_player_model(index, class) }.as_deref() != Some(model) {
 				return Ok(Some(false));
 			}
 		}
