@@ -206,8 +206,9 @@ pub unsafe fn first_sub_key(key_values: NonNull<sys::KeyValues>) -> *mut sys::Ke
 /// # Safety
 ///
 /// `key_values` must point to live key values laid out as TF2's tier1 lays
-/// them out: 72 bytes if they keep their names in a table of their own, whose
-/// pointer, if not null, points to that live table of 120 bytes. If they are
+/// them out: 72 bytes if the byte that marks a table of their own is 1, and
+/// then the table's pointer, if not null, points to that live table of 120
+/// bytes. If they are
 /// named by a symbol of the process's table, `system` must be live if `Some`.
 ///
 /// A name from `system`'s table lives as long as `system` does, and one from
@@ -224,17 +225,24 @@ pub unsafe fn key_name(
 	let (symbol, own_names) = unsafe {
 		(
 			key_values.cast::<HKeySymbol>().read(),
-			bytes.add(OWN_NAMES_FLAG_OFFSET).read() != 0,
+			bytes.add(OWN_NAMES_FLAG_OFFSET).read() == 1,
 		)
 	};
 
+	// TF2's tier1 leaves the flag's byte as it finds it in key values without
+	// a table of their own: the item schema's have held 0x40 and 0x44 there,
+	// and garbage after their symbol and their type's bytes, but a null table
+	// pointer. So only a set `bool` marks a table, and one set by chance in
+	// key values without a table leaves their name to the system's table.
 	if own_names {
 		// SAFETY: Key values that keep their names are 72 bytes, the last 8 of
 		// them the aligned pointer to their table, as the caller promises.
 		let table = unsafe { bytes.add(OWN_NAMES_TABLE_OFFSET).cast::<*const u8>().read() };
 
-		// SAFETY: The caller promises the table is null or live.
-		return unsafe { own_name(table, symbol) };
+		if !table.is_null() || system.is_none() {
+			// SAFETY: The caller promises the table is null or live.
+			return unsafe { own_name(table, symbol) };
+		}
 	}
 
 	let Some(system) = system else { return null() };

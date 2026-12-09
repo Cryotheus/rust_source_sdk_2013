@@ -432,7 +432,7 @@ impl<'s> ServerTools<'s> {
 	///
 	/// Returns `None` if the world is missing or marked for deletion, its name
 	/// field is not found, or the game did not pool the string as given.
-	fn pool_string(self, string: &CStr) -> Option<sys::string_t> {
+	pub(crate) fn pool_string(self, string: &CStr) -> Option<sys::string_t> {
 		let world = self
 			.entity_by_index(0)
 			.filter(|world| !world.is_marked_for_deletion())?;

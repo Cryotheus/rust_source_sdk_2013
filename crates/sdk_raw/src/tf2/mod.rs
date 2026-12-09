@@ -36,6 +36,7 @@ pub mod gc;
 pub mod god;
 pub mod gunfire;
 pub mod host_timescale;
+pub mod inventory;
 pub mod item_generation;
 pub mod item_schema;
 pub mod loadout_respawn;

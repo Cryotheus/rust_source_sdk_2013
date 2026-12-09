@@ -51,12 +51,14 @@
 #[path = "../tests/tf2/item_schema.rs"]
 mod tests;
 
+use crate::key_values::KeyValues;
 use crate::tf2::PlayerClass;
 use crate::tf2::weapons::{ItemDefinitionIndex, ItemGenerationError};
 use crate::{Game, NotThreadSafe, Server};
 use sdk_raw::tf2::item_generation::ItemGeneration;
 use sdk_raw::tf2::item_schema;
-use std::ffi::{CStr, c_char, c_int};
+use std::borrow::Cow;
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::ptr::NonNull;
@@ -131,6 +133,43 @@ const CHECKED_STRINGS: [(u16, &CStr, &CStr); 3] = [
 	(18, c"TF_WEAPON_ROCKETLAUNCHER", c"tf_weapon_rocketlauncher"),
 	(49, c"Football Helmet", c"tf_wearable"),
 	(738, c"Pet Balloonicorn", c"tf_wearable"),
+];
+
+/// The name the schema gives `class` where definitions name classes
+/// (`GetClassUsabilityStrings`), such as the keys of `model_player_per_class`.
+const fn class_usage(class: PlayerClass) -> &'static CStr {
+	match class {
+		PlayerClass::Scout => c"scout",
+		PlayerClass::Sniper => c"sniper",
+		PlayerClass::Soldier => c"soldier",
+		PlayerClass::Demoman => c"demoman",
+		PlayerClass::Medic => c"medic",
+		PlayerClass::Heavy => c"heavy",
+		PlayerClass::Pyro => c"pyro",
+		PlayerClass::Spy => c"spy",
+		PlayerClass::Engineer => c"engineer",
+	}
+}
+
+/// Definitions whose model on a player of a class the shipped schema fixes, to
+/// check the models' layout with: one model for every class, one by a base
+/// name for each class, the Demoman's spelled `demo` as the game spells it.
+const CHECKED_MODELS: [(u16, PlayerClass, &CStr); 3] = [
+	(
+		738,
+		PlayerClass::Pyro,
+		c"models/player/items/all_class/pet_balloonicorn.mdl",
+	),
+	(
+		126,
+		PlayerClass::Heavy,
+		c"models/player/items/heavy/heavy_bill.mdl",
+	),
+	(
+		126,
+		PlayerClass::Demoman,
+		c"models/player/items/demo/demo_bill.mdl",
+	),
 ];
 
 /// The item classes the game creates as another class for each player class
@@ -256,6 +295,11 @@ const CLASS_ITEM_CLASSES: [(&CStr, [Option<&CStr>; 9]); 8] = [
 /// Whether the layout of the definitions' details passed its checks, once it
 /// did or failed them.
 static DETAILS: OnceLock<bool> = OnceLock::new();
+
+/// Whether the [checked definitions' models](CHECKED_MODELS) read as the
+/// shipped schema has them, once a schema with all of them was read (see
+/// [`ItemSchema::player_model`]).
+static MODELS: OnceLock<bool> = OnceLock::new();
 
 /// Whether the definition's item-type token layout passed its checks.
 static ITEM_TYPES: OnceLock<bool> = OnceLock::new();
@@ -419,6 +463,66 @@ impl<'s> ItemDefinition<'s> {
 		Ok(self
 			.item_class()?
 			.and_then(|item_class| class_item_class(item_class, class)))
+	}
+
+	/// The definition's own key values (`m_pKVItem`), as the game merged them
+	/// with their prefabs, or `None` if it keeps none or they are not named
+	/// for `index`, the definition's index, as its own are. Their pointer is
+	/// the first field after the definition's virtual table, which a game
+	/// update that moves the definition's other fields leaves in place.
+	///
+	/// # Safety
+	///
+	/// The definition is one the schema keeps through the callback, with its
+	/// key values.
+	unsafe fn key_values(self, index: u16) -> Option<KeyValues<'s>> {
+		// SAFETY: The caller vouches for the definition.
+		let item = unsafe { (&raw const (*self.raw.as_ptr()).m_pKVItem).read() };
+		// SAFETY: The definition's own key values, kept unchanged while the
+		// schema lives, if the pointer is where the bindings say; their name is
+		// checked before anything else of them is read.
+		let item = unsafe { KeyValues::from_raw(NonNull::new(item)?) };
+
+		// Key values named for another definition are no definition's own.
+		(item.name()?.to_bytes() == index.to_string().as_bytes()).then_some(item)
+	}
+
+	/// Reads the model the definition's items show on a player of `class` (see
+	/// [`ItemSchema::player_model`]), or `None` if its key values are not its
+	/// own.
+	///
+	/// # Safety
+	///
+	/// The schema keeps the definition, with its key values, through the
+	/// callback.
+	unsafe fn read_player_model(self, index: u16, class: PlayerClass) -> Option<Cow<'s, CStr>> {
+		// SAFETY: The caller vouches for the definition.
+		let item = unsafe { self.key_values(index) }?;
+
+		let model = |model: Option<&'s CStr>| model.filter(|model| !model.is_empty());
+
+		if let Some(per_class) = item.find_key(c"model_player_per_class") {
+			let usage = class_usage(class);
+
+			if let Some(own) = model(per_class.find_key(usage).and_then(KeyValues::string)) {
+				return Some(Cow::Borrowed(own));
+			}
+
+			// `InitPerClassStringArray` fills each `%s` with the class's name, but
+			// the Demoman's with `demo`, as his models are named.
+			if let Some(base) = model(per_class.find_key(c"basename").and_then(KeyValues::string)) {
+				let name = if class == PlayerClass::Demoman {
+					"demo"
+				} else {
+					usage.to_str().ok()?
+				};
+				let formatted = base.to_str().ok()?.replace("%s", name);
+
+				return CString::new(formatted).ok().map(Cow::Owned);
+			}
+		}
+
+		model(item.find_key(c"model_player").and_then(KeyValues::string)).map(Cow::Borrowed)
 	}
 
 	/// The untranslated type token of the definition (`item_type_name`), such
@@ -823,6 +927,146 @@ impl<'s> ItemSchema<'s> {
 		}
 
 		Ok(schema)
+	}
+
+	/// The model the items of the definition `index` show on a player of
+	/// `class`, as the game picks it for an item without a style: the
+	/// definition's model for that class (`model_player_per_class`, one the
+	/// game formats from a base name formatted alike), or else its model for
+	/// every class (`model_player`). `None` for a definition the schema lacks,
+	/// or one with neither model, such as one whose models only its styles
+	/// name. A style an item has can show another model.
+	///
+	/// It reads the definition's own key values (`m_pKVItem`), as the game read
+	/// them, and so needs none of the layout checks of [`Self::new`]: a game
+	/// update that moves the definitions' other fields, as TF2's of 2026-12-09
+	/// did, leaves it working.
+	///
+	/// Fails with [`ItemSchemaError::Generation`] as [`Self::new`] does, and
+	/// with [`ItemSchemaError::UnsupportedLayout`] unless the models of a few
+	/// definitions the shipped schema fixes read as it has them.
+	#[doc(alias(
+		"m_pKVItem",
+		"m_pszPlayerDisplayModel",
+		"GetPlayerDisplayModel",
+		"model_player",
+		"model_player_per_class"
+	))]
+	pub fn player_model(
+		server: Server<'s>,
+		index: ItemDefinitionIndex,
+		class: PlayerClass,
+	) -> Result<Option<Cow<'s, CStr>>, ItemSchemaError> {
+		let schema = Self::unchecked(server)?;
+
+		let checked = match MODELS.get() {
+			Some(&checked) => checked,
+
+			None => match schema.check_models()? {
+				// A schema missing a checked definition says nothing yet.
+				None => return Err(ItemSchemaError::UnsupportedLayout),
+
+				Some(checked) => {
+					MODELS.set(checked).ok();
+					checked
+				}
+			},
+		};
+
+		if !checked {
+			return Err(ItemSchemaError::UnsupportedLayout);
+		}
+
+		let Some(definition) = schema.find(index.get())? else {
+			return Ok(None);
+		};
+
+		// SAFETY: The definition is the schema's, live through the callback, and
+		// reading its models was checked.
+		Ok(unsafe { definition.read_player_model(index.get(), class) })
+	}
+
+	/// What reading the models of the definitions [`Self::player_model`]
+	/// checks found, for telling why it refuses a schema: for each, whether
+	/// the definition and its key values were found, the name of the key
+	/// values, and the model read from them when that name is the definition's
+	/// index. Its reads are those of the check itself.
+	#[doc(hidden)]
+	pub fn probe_models(server: Server<'s>) -> Result<Vec<ModelProbe>, ItemSchemaError> {
+		let schema = Self::unchecked(server)?;
+		let mut probes = Vec::with_capacity(CHECKED_MODELS.len());
+
+		for (index, class, expected) in CHECKED_MODELS {
+			let mut probe = ModelProbe {
+				index,
+				class,
+				expected,
+				found: false,
+				key_values: false,
+				name: None,
+				model: None,
+			};
+
+			if let Some(definition) = schema.find(index)? {
+				probe.found = true;
+
+				// SAFETY: The definition is the schema's, live through the
+				// callback.
+				let item = unsafe { (&raw const (*definition.raw.as_ptr()).m_pKVItem).read() };
+
+				if let Some(item) = NonNull::new(item) {
+					probe.key_values = true;
+
+					// SAFETY: As for `ItemDefinition::key_values`, which reads the
+					// name before anything else, as this does.
+					probe.name = unsafe { KeyValues::from_raw(item) }
+						.name()
+						.map(CStr::to_owned);
+
+					// SAFETY: As above.
+					probe.model =
+						unsafe { definition.read_player_model(index, class) }.map(Cow::into_owned);
+				}
+			}
+
+			probes.push(probe);
+		}
+
+		Ok(probes)
+	}
+
+	/// The item schema the server runs, for what reads it without the layout
+	/// checks of [`Self::new`].
+	fn unchecked(server: Server<'s>) -> Result<Self, ItemSchemaError> {
+		if server.game() != Game::TeamFortress2 {
+			return Err(ItemSchemaError::NotTf2);
+		}
+
+		// SAFETY: As for `new`.
+		let generation = unsafe { ItemGeneration::cached(server.game_server_factory().as_raw()) }?;
+
+		Ok(Self {
+			generation,
+			_scope: PhantomData,
+			_not_thread_safe: PhantomData,
+		})
+	}
+
+	/// Whether the [checked definitions' models](CHECKED_MODELS) read as the
+	/// shipped schema has them, or `None` if the schema lacks one of them.
+	fn check_models(self) -> Result<Option<bool>, ItemSchemaError> {
+		for (index, class, model) in CHECKED_MODELS {
+			let Some(definition) = self.find(index)? else {
+				return Ok(None);
+			};
+
+			// SAFETY: The definition is the schema's, live through the callback.
+			if unsafe { definition.read_player_model(index, class) }.as_deref() != Some(model) {
+				return Ok(Some(false));
+			}
+		}
+
+		Ok(Some(true))
 	}
 
 	/// Whether the [checked definitions' details](CHECKED_DETAILS) read as the
@@ -1237,6 +1481,32 @@ impl<'s> ItemSchema<'s> {
 			Err(error) => Err(error.into()),
 		}
 	}
+}
+
+/// What [`ItemSchema::probe_models`] read of one checked definition.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelProbe {
+	/// The definition's index.
+	pub index: u16,
+
+	/// The class whose model was read.
+	pub class: PlayerClass,
+
+	/// The model the shipped schema gives.
+	pub expected: &'static CStr,
+
+	/// Whether the schema has the definition.
+	pub found: bool,
+
+	/// Whether the definition's key values pointer is set.
+	pub key_values: bool,
+
+	/// The name of the key values, which should be the index.
+	pub name: Option<CString>,
+
+	/// The model read, if the key values are the definition's own.
+	pub model: Option<CString>,
 }
 
 /// Why the item schema could not be read.
