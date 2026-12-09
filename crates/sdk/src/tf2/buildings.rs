@@ -9,7 +9,8 @@
 //! player's buildings and the one an engineer carries, and removes them.
 //! [`BuildingSpawn`] creates buildings as maps place them, owned by no one
 //! until [`Building::set_builder`] gives them to a player, or as engineers
-//! build them, for a player.
+//! build them, for a player. [`Building::clear_builder`] leaves one to no
+//! one again, as its builder leaves.
 //!
 //! A building's health is an entity's: [`Entity::health`] reads it, and
 //! [`ServerTools::send_health_input`] sends the `SetHealth`, `AddHealth` and
@@ -491,6 +492,45 @@ impl<'s> Building<'s> {
 		if self.is_placing()? {
 			return Err(BuildingError::Blueprint);
 		}
+
+		Ok(())
+	}
+
+	/// Leaves the building to no one, as a map places one: its builder
+	/// (`m_hBuilder`) becomes the empty handle, so the game and its clients find
+	/// it none, whatever later takes the builder's slot in the entity list. TF2's
+	/// sentries and dispensers work without one, a sentry then shooting as its
+	/// own attacker, and none of the builder's attributes apply to it any more.
+	/// It keeps its team, level, health, ammunition and stored metal.
+	///
+	/// The game still counts it among the buildings of the player who built it,
+	/// whose own removal of their buildings, such as as they change class, still
+	/// reaches it: this is for a builder about to leave the server, whose player
+	/// and list go with them, such as after their buildings were kept from the
+	/// detonations of `ClientDisconnect`. A teleporter left to no one neither
+	/// pairs nor teleports anyone (`CObjectTeleporter::FindMatch`).
+	///
+	/// Fails with [`BuildingError::MarkedForDeletion`] or
+	/// [`BuildingError::Dying`] for a building being removed.
+	#[doc(alias("m_hBuilder", "SetBuilder"))]
+	pub fn clear_builder(self) -> Result<(), BuildingError> {
+		if self.entity.is_marked_for_deletion() {
+			return Err(BuildingError::MarkedForDeletion);
+		}
+
+		if self.is_dying() {
+			return Err(BuildingError::Dying);
+		}
+
+		let engine = self.server.valve_engine()?;
+
+		// SAFETY: The empty handle is the game's own builder of a building without
+		// one, such as one a map placed (`CBaseObject::SetBuilder(NULL)`), which
+		// every reader of it checks for.
+		unsafe {
+			self.net_prop(c"m_hBuilder")?
+				.set_handle(engine, self.entity, EntityHandle::INVALID)
+		}?;
 
 		Ok(())
 	}
