@@ -1,5 +1,6 @@
-//! Callbacks as each client's player is put in the server and enters the
-//! game, through hooks after the game's `IServerGameClients` methods.
+//! Callbacks as each client's player is put in the server, enters the game
+//! and leaves it, through hooks around the game's `IServerGameClients`
+//! methods.
 
 #[cfg(test)]
 #[path = "../tests/hooks/client.rs"]
@@ -15,7 +16,8 @@ use source_sdk_2013::edicts::Edict;
 use source_sdk_2013::interfaces::ServerGameClients;
 
 use source_sdk_2013::raw::interfaces::server_game_clients::{
-	CLIENT_ACTIVE_SLOT, CLIENT_PUT_IN_SERVER_SLOT, ClientActiveFn as ClientActive,
+	CLIENT_ACTIVE_SLOT, CLIENT_DISCONNECT_SLOT, CLIENT_PUT_IN_SERVER_SLOT,
+	ClientActiveFn as ClientActive, ClientDisconnectFn as ClientDisconnect,
 	ClientPutInServerFn as ClientPutInServer,
 };
 
@@ -31,6 +33,11 @@ pub type ClientFn = for<'s> fn(Server<'s>, Edict<'s>);
 /// game.
 const CLIENT_ACTIVE: VirtualFunction<ClientActive> = VirtualFunction::new(CLIENT_ACTIVE_SLOT);
 
+/// `IServerGameClients::ClientDisconnect`, which has a client's player leave
+/// the game.
+const CLIENT_DISCONNECT: VirtualFunction<ClientDisconnect> =
+	VirtualFunction::new(CLIENT_DISCONNECT_SLOT);
+
 /// `IServerGameClients::ClientPutInServer`, which creates a client's player.
 const CLIENT_PUT_IN_SERVER: VirtualFunction<ClientPutInServer> =
 	VirtualFunction::new(CLIENT_PUT_IN_SERVER_SLOT);
@@ -38,7 +45,7 @@ const CLIENT_PUT_IN_SERVER: VirtualFunction<ClientPutInServer> =
 static CLIENTS: ClientRoute = ClientRoute(Cell::new(None));
 
 /// The game's notifications about each client's player, after the game handled
-/// them.
+/// them, and before and after it lets a player leave.
 ///
 /// The engine notifies the game for every client, bots and SourceTV included,
 /// and again for each client still connected after a level change, which
@@ -55,6 +62,18 @@ pub struct ClientEvents {
 	/// the first time with its `InitialSpawn`
 	/// (`game/server/tf/tf_client.cpp:52-108`), so this runs after that spawn.
 	pub active: Option<ClientFn>,
+
+	/// Called before `IServerGameClients::ClientDisconnect`, as a player that
+	/// entered the game leaves it, with the player entity as the game had it.
+	/// The game then cleans up after the player: TF2 removes their projectiles
+	/// and detonates their buildings (`CTFPlayer::TeamFortress_ClientDisconnected`),
+	/// takes their weapons and items away, and takes them off their team.
+	pub disconnecting: Option<ClientFn>,
+
+	/// Called after `IServerGameClients::ClientDisconnect`, once the game
+	/// cleaned up after the leaving player, whose entity the engine removes
+	/// next: it is still there, off every team, without weapons.
+	pub disconnected: Option<ClientFn>,
 }
 
 /// The callbacks and the server they run for, kept for the hooks that run
@@ -90,6 +109,30 @@ impl Handler<ClientActive> for ClientRoute {
 	}
 }
 
+impl Handler<ClientDisconnect> for ClientRoute {
+	fn call(&self, call: &HookCall<'_, ClientDisconnect>) -> HookAction<()> {
+		let (edict,) = call.args();
+
+		let callback = self.0.get().and_then(|routed| {
+			let callback = match call.timing() {
+				HookTiming::Pre => routed.events.disconnecting,
+				HookTiming::Post => routed.events.disconnected,
+			};
+
+			Some((routed.binding, callback?))
+		});
+
+		if let Some((binding, callback)) = callback {
+			// SAFETY: The hook runs around the game's `ClientDisconnect`, on the
+			// main thread, with the engine's edict, whose player the engine
+			// removes only after the call.
+			unsafe { dispatch(binding, callback, edict) };
+		}
+
+		HookAction::Ignore
+	}
+}
+
 impl Handler<ClientPutInServer> for ClientRoute {
 	fn call(&self, call: &HookCall<'_, ClientPutInServer>) -> HookAction<()> {
 		let (edict, _name) = call.args();
@@ -113,25 +156,26 @@ unsafe impl Sync for ClientRoute {}
 
 #[derive(Clone, Copy)]
 struct RoutedClients {
-	/// The hooks of `ClientPutInServer` and `ClientActive`, for the callbacks
-	/// there are.
-	hooks: [Option<HookId>; 2],
+	/// The hooks of `ClientPutInServer`, `ClientActive`, and before and after
+	/// `ClientDisconnect`, for the callbacks there are.
+	hooks: [Option<HookId>; 4],
 	binding: ServerBinding,
 	events: ClientEvents,
 }
 
 impl MetamodApi<'_> {
 	/// Passes the game's notifications about each client's player to
-	/// `events`, after the game handled them.
+	/// `events`: after the game handled a player put in the server or entering
+	/// the game, and before and after it lets one leave.
 	///
 	/// This hooks `IServerGameClients::ClientPutInServer` and `ClientActive`
-	/// after the call, for each callback `events` has. A hook runs even if
-	/// another plugin's hook superseded the call. The hooks stop calling back
-	/// while the plugin is paused and when it unloads, and Metamod removes them
-	/// after unloading the plugin. Install them while loading. Under Metamod
-	/// 2.0, when a function is already detoured, such as by another plugin,
-	/// KHook adds the hook from a worker thread, so it may miss the next few
-	/// calls (see [`crate::hook`]).
+	/// after the call, and `ClientDisconnect` before and after it, for each
+	/// callback `events` has. A hook runs even if another plugin's hook
+	/// superseded the call. The hooks stop calling back while the plugin is
+	/// paused and when it unloads, and Metamod removes them after unloading the
+	/// plugin. Install them while loading. Under Metamod 2.0, when a function is
+	/// already detoured, such as by another plugin, KHook adds the hook from a
+	/// worker thread, so it may miss the next few calls (see [`crate::hook`]).
 	pub fn hook_client_events(
 		self,
 		clients: ServerGameClients<'_>,
@@ -143,7 +187,7 @@ impl MetamodApi<'_> {
 		}
 
 		let clients = NonNull::new(clients.as_ptr()).ok_or(HookError::InvalidArgument)?;
-		let mut hooks = [None; 2];
+		let mut hooks = [None; 4];
 
 		let hooked = (|| -> Result<(), HookError> {
 			if events.put_in_server.is_some() {
@@ -170,6 +214,23 @@ impl MetamodApi<'_> {
 						&CLIENTS,
 					)
 				}?);
+			}
+
+			for (slot, timing, wanted) in [
+				(2, HookTiming::Pre, events.disconnecting.is_some()),
+				(3, HookTiming::Post, events.disconnected.is_some()),
+			] {
+				if wanted {
+					// SAFETY: As above, with `ClientDisconnect` at its slot.
+					hooks[slot] = Some(unsafe {
+						self.add_hook(
+							CLIENT_DISCONNECT,
+							HookTarget::instance(clients),
+							timing,
+							&CLIENTS,
+						)
+					}?);
+				}
 			}
 
 			Ok(())

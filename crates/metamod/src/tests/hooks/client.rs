@@ -1,6 +1,6 @@
 //! Tests of `crate::hooks::client`: post hooks of `ClientPutInServer` and
-//! `ClientActive` on a mock `IServerGameClients`, through the mock SourceHook
-//! and KHook.
+//! `ClientActive`, and hooks around `ClientDisconnect`, on a mock
+//! `IServerGameClients`, through the mock SourceHook and KHook.
 
 use super::*;
 use crate::test_support::harness::{Harness, on_both};
@@ -10,12 +10,13 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 /// The size of the mock `IServerGameClients`' vtable, which holds
-/// [`game_put_in_server`] and [`game_client_active`] at their slots.
+/// [`game_put_in_server`], [`game_client_active`] and [`game_disconnect`] at
+/// their slots.
 const SLOTS: usize = 8;
 
 thread_local! {
-	/// What ran during the calls since the last [`put_in_server`] or
-	/// [`activate`], in order, with the edict each ran for.
+	/// What ran during the calls since the last [`put_in_server`],
+	/// [`activate`] or [`disconnect`], in order, with the edict each ran for.
 	static CALLS: RefCell<Vec<(&'static str, usize)>> = const { RefCell::new(Vec::new()) };
 
 	/// The mock `IServerGameClients` the game server's factory exports.
@@ -75,6 +76,7 @@ fn client_events_run_after_the_game() {
 		let events = ClientEvents {
 			put_in_server: Some(on_put_in_server),
 			active: Some(on_active),
+			..ClientEvents::default()
 		};
 
 		api.hook_client_events(clients, binding(), events).unwrap();
@@ -94,6 +96,46 @@ fn client_events_run_after_the_game() {
 			[("game", edict.addr()), ("active", edict.addr())]
 		);
 	});
+}
+
+#[test]
+fn client_events_surround_the_disconnect() {
+	on_both(|harness| {
+		let api = harness.api();
+		let scope = ();
+		let clients = game_clients(&scope);
+		let edict = edict();
+
+		let events = ClientEvents {
+			disconnecting: Some(on_disconnecting),
+			disconnected: Some(on_disconnected),
+			..ClientEvents::default()
+		};
+
+		api.hook_client_events(clients, binding(), events).unwrap();
+
+		assert_eq!(
+			disconnect(harness, clients, edict),
+			[
+				("disconnecting", edict.addr()),
+				("game", edict.addr()),
+				("disconnected", edict.addr())
+			]
+		);
+		assert_eq!(activate(harness, clients, edict), [("game", edict.addr())]);
+	});
+}
+
+/// Calls the mock's hooked `ClientDisconnect` for `edict`, and returns what
+/// ran.
+fn disconnect(
+	harness: &Harness,
+	clients: ServerGameClients<'_>,
+	edict: *mut sys::edict_t,
+) -> Vec<(&'static str, usize)> {
+	CALLS.take();
+	harness.call::<ClientDisconnect>(clients.as_ptr(), CLIENT_DISCONNECT_SLOT, (edict,));
+	CALLS.take()
 }
 
 /// An edict for the tests, which only compare its address.
@@ -117,6 +159,7 @@ fn game_clients(scope: &()) -> ServerGameClients<'_> {
 
 	vtable[CLIENT_ACTIVE_SLOT] = game_client_active as ClientActive as *mut c_void;
 	vtable[CLIENT_PUT_IN_SERVER_SLOT] = game_put_in_server as ClientPutInServer as *mut c_void;
+	vtable[CLIENT_DISCONNECT_SLOT] = game_disconnect as ClientDisconnect as *mut c_void;
 
 	let object = Box::leak(Box::new(sys::IServerGameClients {
 		vtable_: vtable.as_mut_ptr().cast(),
@@ -132,6 +175,14 @@ fn game_clients(scope: &()) -> ServerGameClients<'_> {
 	server
 		.server_game_clients()
 		.expect("the factory exports the mock")
+}
+
+/// The game's `ClientDisconnect`, which notes that it ran.
+unsafe extern "C" fn game_disconnect(
+	_this: *mut sys::IServerGameClients,
+	edict: *mut sys::edict_t,
+) {
+	CALLS.with_borrow_mut(|calls| calls.push(("game", edict.addr())));
 }
 
 /// The game's `ClientPutInServer`, which notes that it ran.
@@ -159,6 +210,14 @@ unsafe extern "C" fn game_server_factory(
 
 fn on_active(_server: Server<'_>, edict: Edict<'_>) {
 	CALLS.with_borrow_mut(|calls| calls.push(("active", edict.as_ptr().addr())));
+}
+
+fn on_disconnected(_server: Server<'_>, edict: Edict<'_>) {
+	CALLS.with_borrow_mut(|calls| calls.push(("disconnected", edict.as_ptr().addr())));
+}
+
+fn on_disconnecting(_server: Server<'_>, edict: Edict<'_>) {
+	CALLS.with_borrow_mut(|calls| calls.push(("disconnecting", edict.as_ptr().addr())));
 }
 
 fn on_put_in_server(_server: Server<'_>, edict: Edict<'_>) {

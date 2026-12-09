@@ -523,8 +523,8 @@ pub enum ProjectileError {
 	#[error("the projectile is not a pipebomb")]
 	NotPipebomb,
 
-	/// The owner of an [`ArrowLaunch`] is not a player.
-	#[error("an arrow's owner must be a player")]
+	/// The owner of an [`ArrowLaunch`] is neither a player nor a building.
+	#[error("an arrow's owner must be a player or a building")]
 	NotPlayer,
 
 	/// The entity is not a TF2 projectile.
@@ -957,15 +957,22 @@ impl ArrowLaunch {
 		self
 	}
 
-	/// Spawns it, owned by `owner`, a player, who scores its hits and whose
-	/// team it is on, fired by `launcher` if any, a weapon. Returns it, flying.
+	/// Spawns it, owned by `owner`, whose team it is on, fired by `launcher`
+	/// if any, a weapon. Returns it, flying.
+	///
+	/// `owner` is a player, who scores its hits, or a building, which deals
+	/// them itself, as a sentry's rockets do, and scores none: the game heals
+	/// no teammate with a healing bolt that no player owns
+	/// (`CTFProjectile_HealingBolt::ImpactTeamPlayer`), nor repairs a building
+	/// with a repair bolt that no player scores
+	/// (`CTFProjectile_Arrow::BuildingHealingArrow`).
 	///
 	/// Fails with [`ProjectileError::WrongGame`] unless the server runs TF2,
 	/// [`ProjectileError::InvalidLaunch`] for a grappling hook, which only
 	/// its weapon fires, or numbers that are not finite, or a negative damage,
 	/// speed or gravity, [`ProjectileError::NotPlayer`] unless `owner` is a
-	/// player, and [`ProjectileError::NotSpawned`] if the game made no arrow
-	/// of the class, or removed it as it spawned.
+	/// player or a building, and [`ProjectileError::NotSpawned`] if the game
+	/// made no arrow of the class, or removed it as it spawned.
 	///
 	/// # Safety
 	///
@@ -1002,7 +1009,9 @@ impl ArrowLaunch {
 			return Err(ProjectileError::InvalidLaunch);
 		}
 
-		if owner.class_name() != c"player" || owner.is_marked_for_deletion() {
+		let player = owner.class_name() == c"player";
+
+		if !(player || owner.has_data_map_class(c"CBaseObject")) || owner.is_marked_for_deletion() {
 			return Err(ProjectileError::NotPlayer);
 		}
 
@@ -1054,10 +1063,11 @@ impl ArrowLaunch {
 		// SAFETY: The arrow's datamaps include `CTFProjectile_Arrow`, so its
 		// vtable is that class's or a subclass's. `InitArrow` is what the
 		// game's `Create` runs next with the same arguments: it changes the
-		// arrow's team to its owner's, a player's, spawns it again as its
-		// type, adds a sprite trail entity for a Rescue Ranger's bolt, and
-		// reads the angles only during the call. `SetLauncher` stores a handle
-		// to the weapon.
+		// arrow's team to its owner's, spawns it again as its type, adds a
+		// sprite trail entity for a Rescue Ranger's bolt, and reads the angles
+		// only during the call. Its scorer is only ever read through a cast to
+		// a player (`GetScorer`), so a building's arrow has none, as no player
+		// fired it. `SetLauncher` stores a handle to the weapon.
 		unsafe {
 			vcall!(this as sys::CTFProjectile_Arrow__bindgen_vtable => CTFProjectile_Arrow_InitArrow(
 				&angles,
@@ -1065,7 +1075,7 @@ impl ArrowLaunch {
 				self.gravity,
 				self.kind.to_raw() as sys::ProjectileType_t,
 				owner.as_ptr(),
-				owner.as_ptr(),
+				if player { owner.as_ptr() } else { core::ptr::null_mut() },
 			));
 
 			if let Some(launcher) = launcher {
