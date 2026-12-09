@@ -133,6 +133,27 @@ const CHECKED_STRINGS: [(u16, &CStr, &CStr); 3] = [
 	(738, c"Pet Balloonicorn", c"tf_wearable"),
 ];
 
+/// Definitions whose model on a player of a class the shipped schema fixes, to
+/// check the models' layout with: one model for every class, one by a base
+/// name for each class, the Demoman's spelled `demo` as the game spells it.
+const CHECKED_MODELS: [(u16, PlayerClass, &CStr); 3] = [
+	(
+		738,
+		PlayerClass::Pyro,
+		c"models/player/items/all_class/pet_balloonicorn.mdl",
+	),
+	(
+		126,
+		PlayerClass::Heavy,
+		c"models/player/items/heavy/heavy_bill.mdl",
+	),
+	(
+		126,
+		PlayerClass::Demoman,
+		c"models/player/items/demo/demo_bill.mdl",
+	),
+];
+
 /// The item classes the game creates as another class for each player class
 /// (`pszWpnEntTranslationList` in `tf_shareddefs.cpp`), each with its class
 /// for the Scout, Sniper, Soldier, Demoman, Medic, Heavy, Pyro, Spy and
@@ -256,6 +277,10 @@ const CLASS_ITEM_CLASSES: [(&CStr, [Option<&CStr>; 9]); 8] = [
 /// Whether the layout of the definitions' details passed its checks, once it
 /// did or failed them.
 static DETAILS: OnceLock<bool> = OnceLock::new();
+
+/// Whether the [checked definitions' models](CHECKED_MODELS) read as the
+/// shipped schema has them, once a schema with all of them was read.
+static MODELS: OnceLock<bool> = OnceLock::new();
 
 /// Whether the definition's item-type token layout passed its checks.
 static ITEM_TYPES: OnceLock<bool> = OnceLock::new();
@@ -419,6 +444,64 @@ impl<'s> ItemDefinition<'s> {
 		Ok(self
 			.item_class()?
 			.and_then(|item_class| class_item_class(item_class, class)))
+	}
+
+	/// The model the definition's items show on a player of `class`, as the
+	/// game picks it for an item without a style: the definition's model for
+	/// that class (`model_player_per_class`), or else its model for every class
+	/// (`model_player`). `None` for a definition with neither, such as one whose
+	/// models only its styles name. A style an item has can show another model.
+	///
+	/// Fails with [`ItemSchemaError::UnsupportedLayout`] unless the models of a
+	/// few definitions the shipped schema fixes read as it has them.
+	#[doc(alias(
+		"m_pszPlayerDisplayModel",
+		"GetPlayerDisplayModel",
+		"model_player",
+		"model_player_per_class"
+	))]
+	pub fn player_model(self, class: PlayerClass) -> Result<Option<&'s CStr>, ItemSchemaError> {
+		match MODELS.get() {
+			// SAFETY: The schema keeps its definition through the callback, and the
+			// layout of its models was checked.
+			Some(true) => Ok(unsafe { self.read_player_model(class) }),
+
+			_ => Err(ItemSchemaError::UnsupportedLayout),
+		}
+	}
+
+	/// Reads the model the definition's items show on a player of `class` (see
+	/// [`Self::player_model`]).
+	///
+	/// # Safety
+	///
+	/// The schema keeps the definition, a `CTFItemDefinition` as all of TF2's
+	/// are, with its strings, through the callback.
+	unsafe fn read_player_model(self, class: PlayerClass) -> Option<&'s CStr> {
+		let tf = self.raw.as_ptr().cast::<sys::CTFItemDefinition>();
+		let index = usize::try_from(class.to_raw()).ok()?;
+
+		// SAFETY: The caller vouches for the definition. The class's index is in
+		// the per-class array, whose strings live as long as the definition.
+		let per_class = unsafe {
+			let models = &raw const (*tf).m_pszPlayerDisplayModel;
+
+			if index >= (*models).len() {
+				return None;
+			}
+
+			let model = (&raw const (*models)[index]).read();
+
+			(!model.is_null()).then(|| CStr::from_ptr(model))
+		};
+
+		match per_class.filter(|model| !model.is_empty()) {
+			Some(model) => Some(model),
+
+			// SAFETY: As above.
+			None => unsafe { self.read_string(|raw| &raw const (*raw).m_pszBaseDisplayModel) }
+				.filter(|model| !model.is_empty()),
+		}
 	}
 
 	/// The untranslated type token of the definition (`item_type_name`), such
@@ -814,6 +897,14 @@ impl<'s> ItemSchema<'s> {
 			ITEM_TYPES.set(checked).ok();
 		}
 
+		// The models on players are checked apart too, being in the TF2 part of
+		// the definitions.
+		if MODELS.get().is_none()
+			&& let Ok(Some(checked)) = schema.check_models()
+		{
+			MODELS.set(checked).ok();
+		}
+
 		// Equip masks are checked apart too: a missing or incompatible mask
 		// layout must never turn into an unrestricted item.
 		if EQUIP_REGIONS.get().is_none()
@@ -823,6 +914,23 @@ impl<'s> ItemSchema<'s> {
 		}
 
 		Ok(schema)
+	}
+
+	/// Whether the [checked definitions' models](CHECKED_MODELS) read as the
+	/// shipped schema has them, or `None` if the schema lacks one of them.
+	fn check_models(self) -> Result<Option<bool>, ItemSchemaError> {
+		for (index, class, model) in CHECKED_MODELS {
+			let Some(definition) = self.find(index)? else {
+				return Ok(None);
+			};
+
+			// SAFETY: The definition is the schema's, live through the callback.
+			if unsafe { definition.read_player_model(class) } != Some(model) {
+				return Ok(Some(false));
+			}
+		}
+
+		Ok(Some(true))
 	}
 
 	/// Whether the [checked definitions' details](CHECKED_DETAILS) read as the
