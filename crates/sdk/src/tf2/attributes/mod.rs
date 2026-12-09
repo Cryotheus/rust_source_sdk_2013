@@ -75,6 +75,7 @@ use crate::tf2::script_binding::{self as binding, BindingError};
 use crate::tf2::weapons::ItemDefinitionIndex;
 use crate::{Game, Server};
 use sdk_raw::tf2::attributes::DEFAULT_CUSTOM_ATTRIBUTE_DURATION;
+use sdk_raw::vcall;
 use std::ffi::CStr;
 use std::marker::PhantomData;
 
@@ -1161,6 +1162,75 @@ impl<'s> PlayerAttributes<'s> {
 	pub unsafe fn set_unchecked(self, name: &CStr, value: f32) -> Result<bool, AttributeError> {
 		// SAFETY: The caller upholds the same contract.
 		unsafe { self.set_for_unchecked(name, value, None) }
+	}
+
+	/// Evaluates the attribute hook `hook`, an `attribute_class` such as
+	/// `add_maxhealth`, on the player from `value`, as the game's own
+	/// `CALL_ATTRIB_HOOK_FLOAT` does: through the player's own attributes,
+	/// those of every item providing to the player, such as their weapons and
+	/// cosmetics, and their owner's (`CAttributeManager::ApplyAttributeFloat`).
+	/// Each attribute of that class changes the value as its
+	/// `description_format` says, so additive ones add up. Integer hooks round
+	/// the result as `AttributeConvertFromFloat` does.
+	///
+	/// The game's own calls go through a per-tick cache of results, which
+	/// this neither reads nor fills. Fails with
+	/// [`AttributeError::UnsupportedLayout`] unless the player's networked
+	/// variables place its attribute container where the generated layout
+	/// does, [`AttributeError::Unlinked`] unless the container belongs to the
+	/// player, and [`AttributeError::Unavailable`] if the hook's name cannot
+	/// be pooled.
+	///
+	/// The evaluation iterates the attributes through their types, which the
+	/// token vouches for.
+	#[doc(alias("AttribHookValue", "ApplyAttributeFloat", "CALL_ATTRIB_HOOK_FLOAT"))]
+	pub fn hook_value(
+		self,
+		server: Server<'s>,
+		token: SchemaToken<'s>,
+		hook: &CStr,
+		value: f32,
+	) -> Result<f32, AttributeError> {
+		let _ = token;
+
+		if self.player.is_marked_for_deletion() {
+			return Err(AttributeError::MarkedForDeletion);
+		}
+
+		let dll = server
+			.server_game_dll()
+			.map_err(|_| AttributeError::Unavailable)?;
+		let container = layout::player_container(dll, self.player)?;
+
+		// Attribute definitions pool their class names
+		// (`CEconItemAttributeDefinition::GetCachedClass`), and hooks match
+		// them by the pooled pointer.
+		let hook = server
+			.server_tools()
+			.ok()
+			.and_then(|tools| tools.pool_string(hook))
+			.ok_or(AttributeError::Unavailable)?;
+
+		type Vtable = sys::CTFPlayer_NetworkVar_m_AttributeManager__bindgen_vtable;
+
+		let container = container.as_ptr();
+		let player = self.player.as_ptr();
+
+		// SAFETY: `player_container` found the container where the player's
+		// networked variables put it, linked to the player, and the generated
+		// vtable is that of the network variable class C++ declares it as,
+		// whose `ApplyAttributeFloat` is `CAttributeContainerPlayer`'s. The
+		// call reads attributes through their types, which the token vouches
+		// for, and changes nothing but the loopback guards it restores. A null
+		// item list collects nothing.
+		Ok(unsafe {
+			vcall!(container as Vtable => CTFPlayer_NetworkVar_m_AttributeManager_ApplyAttributeFloat(
+				value,
+				player,
+				hook,
+				std::ptr::null_mut(),
+			))
+		})
 	}
 }
 

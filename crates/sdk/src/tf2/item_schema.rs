@@ -986,6 +986,55 @@ impl<'s> ItemSchema<'s> {
 		Ok(unsafe { definition.read_player_model(index.get(), class) })
 	}
 
+	/// What reading the models of the definitions [`Self::player_model`]
+	/// checks found, for telling why it refuses a schema: for each, whether
+	/// the definition and its key values were found, the name of the key
+	/// values, and the model read from them when that name is the definition's
+	/// index. Its reads are those of the check itself.
+	#[doc(hidden)]
+	pub fn probe_models(server: Server<'s>) -> Result<Vec<ModelProbe>, ItemSchemaError> {
+		let schema = Self::unchecked(server)?;
+		let mut probes = Vec::with_capacity(CHECKED_MODELS.len());
+
+		for (index, class, expected) in CHECKED_MODELS {
+			let mut probe = ModelProbe {
+				index,
+				class,
+				expected,
+				found: false,
+				key_values: false,
+				name: None,
+				model: None,
+			};
+
+			if let Some(definition) = schema.find(index)? {
+				probe.found = true;
+
+				// SAFETY: The definition is the schema's, live through the
+				// callback.
+				let item = unsafe { (&raw const (*definition.raw.as_ptr()).m_pKVItem).read() };
+
+				if let Some(item) = NonNull::new(item) {
+					probe.key_values = true;
+
+					// SAFETY: As for `ItemDefinition::key_values`, which reads the
+					// name before anything else, as this does.
+					probe.name = unsafe { KeyValues::from_raw(item) }
+						.name()
+						.map(CStr::to_owned);
+
+					// SAFETY: As above.
+					probe.model =
+						unsafe { definition.read_player_model(index, class) }.map(Cow::into_owned);
+				}
+			}
+
+			probes.push(probe);
+		}
+
+		Ok(probes)
+	}
+
 	/// The item schema the server runs, for what reads it without the layout
 	/// checks of [`Self::new`].
 	fn unchecked(server: Server<'s>) -> Result<Self, ItemSchemaError> {
@@ -1432,6 +1481,32 @@ impl<'s> ItemSchema<'s> {
 			Err(error) => Err(error.into()),
 		}
 	}
+}
+
+/// What [`ItemSchema::probe_models`] read of one checked definition.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelProbe {
+	/// The definition's index.
+	pub index: u16,
+
+	/// The class whose model was read.
+	pub class: PlayerClass,
+
+	/// The model the shipped schema gives.
+	pub expected: &'static CStr,
+
+	/// Whether the schema has the definition.
+	pub found: bool,
+
+	/// Whether the definition's key values pointer is set.
+	pub key_values: bool,
+
+	/// The name of the key values, which should be the index.
+	pub name: Option<CString>,
+
+	/// The model read, if the key values are the definition's own.
+	pub model: Option<CString>,
 }
 
 /// Why the item schema could not be read.

@@ -45,6 +45,12 @@ const MAX_LIST_LEN: c_int = 4096;
 /// the entity.
 const OUTER: usize = CONTAINER + offset_of!(sys::CAttributeManager, m_hOuter);
 
+/// `CTFPlayer::m_AttributeManager`, the player's `CAttributeContainerPlayer`.
+const PLAYER_CONTAINER: usize = offset_of!(sys::CTFPlayer, m_AttributeManager);
+
+/// `CAttributeManager::m_hOuter` of the player's container, within the player.
+const PLAYER_OUTER: usize = PLAYER_CONTAINER + offset_of!(sys::CAttributeManager, m_hOuter);
+
 /// An entity whose runtime attribute list was found where the generated
 /// `CEconEntity` layout puts it.
 #[derive(Debug, Clone, Copy)]
@@ -370,6 +376,44 @@ pub(crate) fn item_definition<'s>(
 	Ok(ItemDefinitionIndex::new(unsafe {
 		read_definition_index(entity)
 	}))
+}
+
+/// The attribute container of the TF2 player `player`
+/// (`CTFPlayer::m_AttributeManager`), checked against the player's networked
+/// variables, which must place it and its outer entity where the generated
+/// layout does, and found linked to the player: the game sets the container's
+/// outer entity to the player when it initializes the player's attributes
+/// (`CTFPlayer::InitialSpawn`).
+pub(super) fn player_container(
+	dll: ServerGameDll<'_>,
+	player: Entity<'_>,
+) -> Result<NonNull<sys::CTFPlayer_NetworkVar_m_AttributeManager>, AttributeError> {
+	let container = dll
+		.entity_net_prop(player, c"m_AttributeManager")
+		.map_err(|_| AttributeError::UnsupportedLayout)?;
+
+	check_table(container, PLAYER_CONTAINER)?;
+	check_offset(child(container, c"m_hOuter")?, PLAYER_OUTER)?;
+
+	// SAFETY: The networked variables placed the container at this offset of
+	// the live player.
+	let container = unsafe {
+		player
+			.as_ptr()
+			.byte_add(PLAYER_CONTAINER)
+			.cast::<sys::CTFPlayer_NetworkVar_m_AttributeManager>()
+	};
+
+	// SAFETY: The outer handle lies within the validated container, and is
+	// read without forming a reference, as the game writes it too.
+	let outer =
+		unsafe { (&raw const (*container)._base._base.m_hOuter.m_Value._base.m_Index).read() };
+
+	if outer != player.handle().to_raw() {
+		return Err(AttributeError::Unlinked);
+	}
+
+	NonNull::new(container).ok_or(AttributeError::UnsupportedLayout)
 }
 
 /// The networked container and item of `entity`, checked to be nested tables
