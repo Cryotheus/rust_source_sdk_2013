@@ -1013,11 +1013,12 @@ pub struct NetProp<'s> {
 
 impl<'s> NetProp<'s> {
 	/// Finds the first variable named `name` in `table` or the tables nested
-	/// within it, depth first, as SourceMod does. A name of several
-	/// dot-separated parts, such as `m_Shared.m_iDecapitations`, names the
-	/// variable by the tables that hold it: each part but the last is the name
-	/// of a table's property, found depth first, and the last is the variable
-	/// within that table.
+	/// within it, depth first, as SourceMod does. A name of dot-separated parts,
+	/// such as `m_Shared.m_iDecapitations`, may also name the variable through
+	/// the tables that hold it: where a leading part names a table's property,
+	/// the rest is looked for within that table first. Else the name is looked
+	/// for whole, as the game names members of embedded structures such as
+	/// `m_audio.soundscapeIndex`.
 	fn find(
 		table: SendTable<'s>,
 		name: &CStr,
@@ -1032,7 +1033,7 @@ impl<'s> NetProp<'s> {
 
 		fn search<'s>(
 			table: SendTable<'s>,
-			path: &[&[u8]],
+			name: &[u8],
 			base: usize,
 			relocated_by: Option<SendProp<'s>>,
 			proxies: StandardSendProxies<'s>,
@@ -1041,10 +1042,6 @@ impl<'s> NetProp<'s> {
 			if depth > MAX_TABLE_DEPTH {
 				return None;
 			}
-
-			let [first, rest @ ..] = path else {
-				return None;
-			};
 
 			for prop in table.props() {
 				// Array element templates are found through their array, and
@@ -1055,7 +1052,7 @@ impl<'s> NetProp<'s> {
 					continue;
 				}
 
-				if rest.is_empty() && prop.name().to_bytes() == *first {
+				if prop.name().to_bytes() == name {
 					return Some(Found {
 						prop,
 						struct_offset: base,
@@ -1073,10 +1070,11 @@ impl<'s> NetProp<'s> {
 					let relocated_by =
 						relocated_by.or_else(|| (!proxies.is_direct(prop)).then_some(prop));
 
-					// The rest of a dotted name is looked for within the table the
-					// first part names, else within any table, as a whole.
-					if !rest.is_empty()
-						&& prop.name().to_bytes() == *first
+					// The rest of a name led by this property's is looked for
+					// within its table first.
+					if let Some(rest) = name
+						.strip_prefix(prop.name().to_bytes())
+						.and_then(|rest| rest.strip_prefix(b"."))
 						&& let Some(found) =
 							search(nested, rest, nested_base, relocated_by, proxies, depth + 1)
 					{
@@ -1084,7 +1082,7 @@ impl<'s> NetProp<'s> {
 					}
 
 					if let Some(found) =
-						search(nested, path, nested_base, relocated_by, proxies, depth + 1)
+						search(nested, name, nested_base, relocated_by, proxies, depth + 1)
 					{
 						return Some(found);
 					}
@@ -1099,20 +1097,11 @@ impl<'s> NetProp<'s> {
 			struct_offset,
 			offset,
 			relocated_by,
-		} = search(
-			table,
-			&name
-				.to_bytes()
-				.split(|&byte| byte == b'.')
-				.collect::<Vec<_>>(),
-			0,
-			None,
-			proxies,
-			0,
-		)
-		.ok_or_else(|| NetPropError::NotFound {
-			table: lossy(table.name()),
-			name: lossy(name),
+		} = search(table, name.to_bytes(), 0, None, proxies, 0).ok_or_else(|| {
+			NetPropError::NotFound {
+				table: lossy(table.name()),
+				name: lossy(name),
+			}
 		})?;
 
 		if let Some(relocated_by) = relocated_by {

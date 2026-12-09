@@ -69,6 +69,8 @@ impl Tables {
 				PropFlags::default(),
 				Some(vector_proxy),
 			),
+			// A structure's member, which the game names with a dot.
+			int(c"m_audio.soundscapeIndex", 20, Some(int32_proxy)),
 		]);
 		tables.local = Box::new(table(c"DT_Local", &mut tables.local_props));
 
@@ -290,6 +292,18 @@ fn lookups_follow_nested_tables_and_report_why_they_fail() {
 	for name in [c"m_Local.m_bDucked", c"baseclass.m_Local.m_bDucked"] {
 		let ducked = resolve(name).unwrap();
 		assert_eq!((ducked.offset(), ducked.storage()), (68, Storage::U8));
+	}
+	// A variable named with a dot is found by its whole name, alone or
+	// through the tables that hold it.
+	for name in [
+		c"m_audio.soundscapeIndex",
+		c"m_Local.m_audio.soundscapeIndex",
+	] {
+		let soundscape = resolve(name).unwrap();
+		assert_eq!(
+			(soundscape.offset(), soundscape.storage()),
+			(84, Storage::I32)
+		);
 	}
 	assert_eq!(
 		resolve(c"m_Local.m_iHealth").unwrap_err().to_string(),
