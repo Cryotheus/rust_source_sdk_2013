@@ -6,13 +6,13 @@
 mod tests;
 
 use crate::entities::Entity;
-use crate::entities::fields::{BaseField, FieldError, PooledString};
+use crate::entities::fields::{BaseField, FieldError, FieldStringPtr};
 use crate::interfaces::ValveEngine;
 use sdk_raw::util::cstr::borrow_cstr;
 use std::ffi::{CStr, c_int};
 
 /// `m_iParent`, the `parentname` key value.
-static PARENT_NAME: BaseField<PooledString> =
+static PARENT_NAME: BaseField<FieldStringPtr> =
 	BaseField::new(c"m_iParent", sys::_fieldtypes_FIELD_STRING);
 
 /// `m_spawnflags`, the `spawnflags` key value.

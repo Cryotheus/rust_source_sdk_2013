@@ -23,7 +23,7 @@ use crate::entities::{Entity, EntityHandle};
 use crate::interfaces::ValveEngine;
 use crate::math::{Color32, QAngle, Vector};
 use sdk_raw::entities::datamap::{DataField, DataMaps};
-use sdk_raw::util::cstr::borrow_cstr;
+use sdk_raw::util::cstr::copy_cstr;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::marker::PhantomData;
 use std::sync::OnceLock;
@@ -215,14 +215,14 @@ stored_as_is!(
 	f32 => [_fieldtypes_FIELD_FLOAT, _fieldtypes_FIELD_TIME],
 );
 
-/// A `string_t` member's pooled string, by its address, which only the crate
-/// reads, as its lifetime is the level's.
+/// The address stored in a `string_t` member. The field's owner determines
+/// how long the string is valid.
 #[derive(Clone, Copy)]
-pub(crate) struct PooledString(pub(crate) *const c_char);
+pub(crate) struct FieldStringPtr(pub(crate) *const c_char);
 
-impl FieldValue for PooledString {}
+impl FieldValue for FieldStringPtr {}
 
-impl sealed::Sealed for PooledString {
+impl sealed::Sealed for FieldStringPtr {
 	type Stored = sys::string_t;
 
 	const FIELD_TYPES: &'static [sys::fieldtype_t] = &[
@@ -274,7 +274,8 @@ impl<'s> Entity<'s> {
 	/// Reads element `element` of the string member `name` that a datamap of
 	/// the entity's class or its bases declares (`FIELD_STRING`,
 	/// `FIELD_MODELNAME` or `FIELD_SOUNDNAME`, the game's `string_t`), or
-	/// `None` if it holds no string or an empty one.
+	/// `None` if it holds no string or an empty one. The returned copy stays
+	/// valid when a later engine call changes the backing string.
 	///
 	/// Fails if no map declares such a member, or declares it as another type.
 	#[doc(alias("GetEntPropString"))]
@@ -282,12 +283,13 @@ impl<'s> Entity<'s> {
 		self,
 		name: &CStr,
 		element: usize,
-	) -> Result<Option<&'s CStr>, FieldError> {
-		let string = self.data_element::<PooledString>(name, element)?;
+	) -> Result<Option<CString>, FieldError> {
+		let string = self.data_element::<FieldStringPtr>(name, element)?;
 
-		// SAFETY: A `string_t` member holds a pooled string, which lives until
-		// the level ends, past `'s`, or null.
-		Ok(unsafe { borrow_cstr(string.0) }.filter(|string| !string.is_empty()))
+		// SAFETY: The live string_t holds a NUL-terminated string or null.
+		// Copy it before any further engine call: MAKE_STRING can wrap
+		// transient storage supplied by the field's owner.
+		Ok(unsafe { copy_cstr(string.0) }.filter(|string| !string.is_empty()))
 	}
 
 	/// Finds the offset of element `element` of the member `name`, which must

@@ -11,7 +11,7 @@
 mod tests;
 
 use crate::entities::Entity;
-use crate::entities::fields::{BaseField, FieldError, PooledString};
+use crate::entities::fields::{BaseField, FieldError, FieldStringPtr};
 use crate::interfaces::{ModelInfo, ValveEngine};
 use crate::math::Color32;
 use sdk_raw::edicts::FL_EDICT_DIRTY_PVS_INFORMATION;
@@ -31,7 +31,7 @@ static EFFECTS: BaseField<c_int> = BaseField::new(c"m_fEffects", sys::_fieldtype
 static MODEL_INDEX: BaseField<i16> = BaseField::new(c"m_nModelIndex", sys::_fieldtypes_FIELD_SHORT);
 
 /// `m_ModelName`, the `model` key value.
-static MODEL_NAME: BaseField<PooledString> =
+static MODEL_NAME: BaseField<FieldStringPtr> =
 	BaseField::new(c"m_ModelName", sys::_fieldtypes_FIELD_MODELNAME);
 
 /// `m_clrRender`, the `rendercolor` key value.

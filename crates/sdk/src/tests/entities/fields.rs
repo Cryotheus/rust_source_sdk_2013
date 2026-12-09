@@ -343,7 +343,7 @@ fn writes_land_at_the_member_and_record_the_change() {
 }
 
 #[test]
-fn string_members_are_read_as_their_pooled_strings() {
+fn string_members_are_copied_from_their_native_storage() {
 	use sys::{
 		_fieldtypes_FIELD_INTEGER as INTEGER, _fieldtypes_FIELD_MODELNAME as MODELNAME,
 		_fieldtypes_FIELD_STRING as STRING,
@@ -352,7 +352,7 @@ fn string_members_are_read_as_their_pooled_strings() {
 	let mut mock = MockEntity::new(5);
 	let string = size_of::<sys::string_t>();
 	let raw = mock.as_ptr();
-	let set = |offset: usize, text: Option<&'static CStr>| {
+	let set = |offset: usize, text: Option<&CStr>| {
 		// SAFETY: The mock's storage holds a `string_t` at each offset used.
 		unsafe {
 			raw.byte_add(offset)
@@ -363,7 +363,8 @@ fn string_members_are_read_as_their_pooled_strings() {
 		}
 	};
 
-	set(400, Some(c"models/props/box.mdl"));
+	let mut model = *b"models/props/box.mdl\0";
+	set(400, Some(CStr::from_bytes_with_nul(&model).unwrap()));
 	set(408, None);
 	set(416, Some(c""));
 	set_datamap(data_map(
@@ -379,10 +380,17 @@ fn string_members_are_read_as_their_pooled_strings() {
 
 	let entity = mock.entity();
 
+	let read = entity
+		.data_string_element(c"m_ModelName", 0)
+		.unwrap()
+		.unwrap();
+	assert_ne!(read.as_ptr(), model.as_ptr().cast());
+	model[0] = b'M';
 	assert_eq!(
-		entity.data_string_element(c"m_ModelName", 0),
-		Ok(Some(c"models/props/box.mdl"))
+		CStr::from_bytes_with_nul(&model).unwrap(),
+		c"Models/props/box.mdl"
 	);
+	assert_eq!(read.as_c_str(), c"models/props/box.mdl");
 	assert_eq!(entity.data_string_element(c"m_iszNone", 0), Ok(None));
 	assert_eq!(entity.data_string_element(c"m_iszEmpty", 0), Ok(None));
 	assert_eq!(
