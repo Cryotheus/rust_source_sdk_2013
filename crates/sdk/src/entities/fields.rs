@@ -23,6 +23,7 @@ use crate::entities::{Entity, EntityHandle};
 use crate::interfaces::ValveEngine;
 use crate::math::{Color32, QAngle, Vector};
 use sdk_raw::entities::datamap::{DataField, DataMaps};
+use sdk_raw::util::cstr::borrow_cstr;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::marker::PhantomData;
 use std::sync::OnceLock;
@@ -268,6 +269,25 @@ impl<'s> Entity<'s> {
 		let stored = unsafe { self.as_ptr().byte_add(offset).cast::<T::Stored>().read() };
 
 		Ok(T::from_stored(stored))
+	}
+
+	/// Reads element `element` of the string member `name` that a datamap of
+	/// the entity's class or its bases declares (`FIELD_STRING`,
+	/// `FIELD_MODELNAME` or `FIELD_SOUNDNAME`, the game's `string_t`), or
+	/// `None` if it holds no string or an empty one.
+	///
+	/// Fails if no map declares such a member, or declares it as another type.
+	#[doc(alias("GetEntPropString"))]
+	pub fn data_string_element(
+		self,
+		name: &CStr,
+		element: usize,
+	) -> Result<Option<&'s CStr>, FieldError> {
+		let string = self.data_element::<PooledString>(name, element)?;
+
+		// SAFETY: A `string_t` member holds a pooled string, which lives until
+		// the level ends, past `'s`, or null.
+		Ok(unsafe { borrow_cstr(string.0) }.filter(|string| !string.is_empty()))
 	}
 
 	/// Finds the offset of element `element` of the member `name`, which must

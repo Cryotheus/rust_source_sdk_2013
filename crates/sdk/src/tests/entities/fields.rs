@@ -341,3 +341,55 @@ fn writes_land_at_the_member_and_record_the_change() {
 	set_shared_change_info(null_mut());
 	set_networking(null_mut(), null_mut());
 }
+
+#[test]
+fn string_members_are_read_as_their_pooled_strings() {
+	use sys::{
+		_fieldtypes_FIELD_INTEGER as INTEGER, _fieldtypes_FIELD_MODELNAME as MODELNAME,
+		_fieldtypes_FIELD_STRING as STRING,
+	};
+
+	let mut mock = MockEntity::new(5);
+	let string = size_of::<sys::string_t>();
+	let raw = mock.as_ptr();
+	let set = |offset: usize, text: Option<&'static CStr>| {
+		// SAFETY: The mock's storage holds a `string_t` at each offset used.
+		unsafe {
+			raw.byte_add(offset)
+				.cast::<sys::string_t>()
+				.write(sys::string_t {
+					pszValue: text.map_or(null_mut(), CStr::as_ptr),
+				})
+		}
+	};
+
+	set(400, Some(c"models/props/box.mdl"));
+	set(408, None);
+	set(416, Some(c""));
+	set_datamap(data_map(
+		c"CTFThing",
+		vec![
+			member(c"m_ModelName", MODELNAME, 400, 1, string),
+			member(c"m_iszNone", STRING, 408, 1, string),
+			member(c"m_iszEmpty", STRING, 416, 1, string),
+			member(c"m_iAmmo", INTEGER, 424, 1, size_of::<c_int>()),
+		],
+		null_mut(),
+	));
+
+	let entity = mock.entity();
+
+	assert_eq!(
+		entity.data_string_element(c"m_ModelName", 0),
+		Ok(Some(c"models/props/box.mdl"))
+	);
+	assert_eq!(entity.data_string_element(c"m_iszNone", 0), Ok(None));
+	assert_eq!(entity.data_string_element(c"m_iszEmpty", 0), Ok(None));
+	assert_eq!(
+		entity.data_string_element(c"m_iAmmo", 0),
+		Err(FieldError::WrongType {
+			name: c"m_iAmmo".to_owned(),
+			field_type: INTEGER,
+		})
+	);
+}
