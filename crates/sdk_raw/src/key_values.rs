@@ -13,11 +13,12 @@
 //! keep their names in a table of their own. TF2's engine makes the key values
 //! it reads from clients' commands so (`Base_CmdKeyValues::ReadFromBuffer`),
 //! which keeps clients from filling the process's table. Those key values set
-//! the byte the SDK's header leaves `unused`, and are 72 bytes rather than 64,
-//! with a pointer to their table after the SDK's fields. Their symbols are
-//! offsets into the table's strings. This layout was read from TF2's 64-bit
-//! Windows `engine.dll` and `server.dll`. The Linux build is assumed to match,
-//! and [`key_name`] reads only from tables that look as expected.
+//! the lowest bit of the byte the SDK's header leaves `unused`, and are 72
+//! bytes rather than 64, with a pointer to their table after the SDK's fields.
+//! Their symbols are offsets into the table's strings. This layout was read
+//! from TF2's 64-bit Windows `engine.dll` and `server.dll`. The Linux build is
+//! assumed to match, and [`key_name`] reads only from tables that look as
+//! expected.
 
 #[cfg(test)]
 #[path = "tests/key_values.rs"]
@@ -94,6 +95,11 @@ const LIBRARIES: &[&CStr] = cfg_select! {
 /// `CUtlVector<char>` of strings has its elements' pointer, which mirrors its
 /// memory's.
 const OWN_NAMES_ELEMENTS_OFFSET: usize = 0x70;
+
+/// The bit of the byte at [`OWN_NAMES_FLAG_OFFSET`] that marks key values that
+/// keep their names in a table of their own, which TF2's `GetName` tests. The
+/// constructor that gives key values a table sets it with the bit above it.
+const OWN_NAMES_FLAG: u8 = 1;
 
 /// Where, in key values that keep their names in a table of their own, TF2's
 /// tier1 marks them so: the byte the SDK's header leaves `unused`, after
@@ -206,10 +212,10 @@ pub unsafe fn first_sub_key(key_values: NonNull<sys::KeyValues>) -> *mut sys::Ke
 /// # Safety
 ///
 /// `key_values` must point to live key values laid out as TF2's tier1 lays
-/// them out: 72 bytes if the byte that marks a table of their own is 1, and
-/// then the table's pointer, if not null, points to that live table of 120
-/// bytes. If they are
-/// named by a symbol of the process's table, `system` must be live if `Some`.
+/// them out: 72 bytes if the lowest bit of the byte that marks a table of
+/// their own is set, and then the table's pointer, if not null, points to that
+/// live table of 120 bytes. If they are named by a symbol of the process's
+/// table, `system` must be live if `Some`.
 ///
 /// A name from `system`'s table lives as long as `system` does, and one from
 /// the key values' own table as long as the key values do, unchanged.
@@ -225,15 +231,17 @@ pub unsafe fn key_name(
 	let (symbol, own_names) = unsafe {
 		(
 			key_values.cast::<HKeySymbol>().read(),
-			bytes.add(OWN_NAMES_FLAG_OFFSET).read() == 1,
+			bytes.add(OWN_NAMES_FLAG_OFFSET).read() & OWN_NAMES_FLAG != 0,
 		)
 	};
 
-	// TF2's tier1 leaves the flag's byte as it finds it in key values without
-	// a table of their own: the item schema's have held 0x40 and 0x44 there,
-	// and garbage after their symbol and their type's bytes, but a null table
-	// pointer. So only a set `bool` marks a table, and one set by chance in
-	// key values without a table leaves their name to the system's table.
+	// The byte holds bit fields, of which TF2's `GetName` tests only the
+	// lowest. Key values with a table of their own, such as those the engine
+	// reads from clients, hold 3 there. Key values without one keep whatever
+	// their other bits hold: the item schema's have held 0x40 and 0x44, and
+	// garbage after their symbol and their type's bytes, but a null table
+	// pointer. One marked by chance without a table leaves its name to the
+	// system's table.
 	if own_names {
 		// SAFETY: Key values that keep their names are 72 bytes, the last 8 of
 		// them the aligned pointer to their table, as the caller promises.

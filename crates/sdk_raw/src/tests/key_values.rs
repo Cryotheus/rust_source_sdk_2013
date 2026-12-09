@@ -34,10 +34,11 @@ impl KeyValues {
 		}
 	}
 
-	/// Key values named by `symbol` in `table`, their own.
+	/// Key values named by `symbol` in `table`, their own, marked as TF2's
+	/// tier1 marks them: with the two lowest bits of the flag's byte.
 	fn named_in(symbol: HKeySymbol, table: *const StringTable) -> Self {
 		Self {
-			own_names: 1,
+			own_names: 3,
 			table,
 			..Self::named(symbol)
 		}
@@ -175,6 +176,12 @@ fn names_not_in_their_own_table_are_not_found() {
 }
 
 #[test]
+fn no_system_is_found_without_vstdlib() {
+	// Test processes load no Source library.
+	assert!(key_values_system().is_none());
+}
+
+#[test]
 fn stray_flag_bytes_leave_names_to_the_system() {
 	let vtable = IKeyValuesSystemVtable {
 		register_sizeof_key_values: null(),
@@ -189,8 +196,8 @@ fn stray_flag_bytes_leave_names_to_the_system() {
 	let system = NonNull::from(&mut system);
 
 	// The item schema's key values hold such bytes there, with no table; one
-	// that happens to be 1 has no table either.
-	for flag in [0x40, 0x44, 1] {
+	// whose lowest bit happens to be set has no table either.
+	for flag in [0x40, 0x44, 1, 3] {
 		let mut key_values = KeyValues {
 			own_names: flag,
 			..KeyValues::named(1)
@@ -202,12 +209,6 @@ fn stray_flag_bytes_leave_names_to_the_system() {
 
 		assert_eq!(name, NAMES[1], "{flag:#x}");
 	}
-}
-
-#[test]
-fn no_system_is_found_without_vstdlib() {
-	// Test processes load no Source library.
-	assert!(key_values_system().is_none());
 }
 
 /// The mock system's `GetStringForSymbol`.
@@ -289,6 +290,25 @@ unsafe extern "C" fn symbol_for_string(
 	_create: bool,
 ) -> HKeySymbol {
 	unreachable!("no test looks up a symbol");
+}
+
+#[test]
+fn the_lowest_bit_alone_marks_a_table_of_their_own() {
+	let table = StringTable::of(OWN_STRINGS);
+
+	// The engine's key values hold 3; the other bits are not the table's.
+	for flag in [1, 3, 0x41, 0x47] {
+		let mut key_values = KeyValues {
+			own_names: flag,
+			..KeyValues::named_in(1, &raw const table)
+		};
+
+		// SAFETY: The key values and their table are laid out as TF2's, and
+		// need no key values system.
+		let name = unsafe { CStr::from_ptr(key_name(None, key_values.ptr())) };
+
+		assert_eq!(name, c"AchievementEarned", "{flag:#x}");
+	}
 }
 
 #[test]
