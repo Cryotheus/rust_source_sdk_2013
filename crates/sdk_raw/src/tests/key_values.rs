@@ -175,6 +175,36 @@ fn names_not_in_their_own_table_are_not_found() {
 }
 
 #[test]
+fn stray_flag_bytes_leave_names_to_the_system() {
+	let vtable = IKeyValuesSystemVtable {
+		register_sizeof_key_values: null(),
+		alloc_key_values_memory: null(),
+		free_key_values_memory: null(),
+		get_symbol_for_string: symbol_for_string,
+		get_string_for_symbol: string_for_symbol,
+	};
+	let mut system = IKeyValuesSystem {
+		vtable_: &raw const vtable,
+	};
+	let system = NonNull::from(&mut system);
+
+	// The item schema's key values hold such bytes there, with no table; one
+	// that happens to be 1 has no table either.
+	for flag in [0x40, 0x44, 1] {
+		let mut key_values = KeyValues {
+			own_names: flag,
+			..KeyValues::named(1)
+		};
+
+		// SAFETY: The mock system lives through the call, and the key values
+		// are laid out as TF2's, with a null table pointer.
+		let name = unsafe { CStr::from_ptr(key_name(Some(system), key_values.ptr())) };
+
+		assert_eq!(name, NAMES[1], "{flag:#x}");
+	}
+}
+
+#[test]
 fn no_system_is_found_without_vstdlib() {
 	// Test processes load no Source library.
 	assert!(key_values_system().is_none());
