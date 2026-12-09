@@ -203,6 +203,36 @@ pub unsafe fn set_think_context_tick(
 	true
 }
 
+/// The code the entity's think context at `index` runs, its `m_pfnThink`, or
+/// `None` past its count of contexts, `m_Size`, for a context without a
+/// function, or, on Linux, for a virtual one.
+///
+/// `m_pfnThink` is a pointer to a member function of `CBaseEntity`. Under the
+/// Microsoft ABI, for `CBaseEntity`'s single inheritance, it is the address of
+/// the code alone (a thunk for a virtual function). Under the Itanium ABI it is
+/// that address followed by an adjustment of `this`, and a virtual function's
+/// is instead its vtable offset plus one, which is odd.
+///
+/// # Safety
+///
+/// As for [`think_context_index`].
+#[doc(alias("m_pfnThink"))]
+pub unsafe fn think_context_function(
+	entity: *mut sys::CBaseEntity,
+	offset: usize,
+	index: usize,
+) -> Option<usize> {
+	// SAFETY: The caller upholds `context_at`'s contract.
+	let context = unsafe { context_at(entity, offset, index) }?;
+
+	// SAFETY: The context lies in the vector's memory, and the first word of
+	// its function pointer, the code's address on both ABIs, is read without
+	// forming a reference.
+	let code = unsafe { (&raw const (*context).m_pfnThink).cast::<usize>().read() };
+
+	(code != 0 && (cfg!(target_os = "windows") || code & 1 == 0)).then_some(code)
+}
+
 /// The index of the entity's think context named `context`, as
 /// `CBaseEntity::GetIndexForThinkContext` finds it, or `None` if it has none.
 ///

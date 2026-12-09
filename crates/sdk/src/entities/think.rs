@@ -19,7 +19,8 @@ mod tests;
 
 use crate::entities::Entity;
 use sdk_raw::entities::think as raw;
-use std::ffi::{CStr, c_int};
+use std::ffi::{CStr, c_int, c_void};
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 /// The offset of `m_aThinkFunctions`, once found.
@@ -132,6 +133,28 @@ impl<'s> Entity<'s> {
 		};
 
 		Ok(tick.filter(|&tick| tick > 0))
+	}
+
+	/// The address of the code the entity's think context named `context` runs,
+	/// or `None` if the entity has no such context, it has no function, or, on
+	/// Linux, its function is virtual (see
+	/// [`sdk_raw::entities::think::think_context_function`]).
+	///
+	/// Names are compared in their first 32 bytes, as the game compares them.
+	#[doc(alias("m_pfnThink"))]
+	pub fn think_context_function(
+		self,
+		context: &CStr,
+	) -> Result<Option<NonNull<c_void>>, ThinkError> {
+		let offset = self.think_functions_offset()?;
+
+		// SAFETY: As for `cancel_think_context`.
+		let code = unsafe {
+			raw::think_context_index(self.as_ptr(), offset, context)
+				.and_then(|index| raw::think_context_function(self.as_ptr(), offset, index))
+		};
+
+		Ok(code.and_then(|code| NonNull::new(code as *mut c_void)))
 	}
 
 	/// The offset of `m_aThinkFunctions`, found through the entity's datamaps.
