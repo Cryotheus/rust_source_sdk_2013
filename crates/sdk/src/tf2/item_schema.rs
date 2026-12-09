@@ -51,12 +51,14 @@
 #[path = "../tests/tf2/item_schema.rs"]
 mod tests;
 
+use crate::key_values::KeyValues;
 use crate::tf2::PlayerClass;
 use crate::tf2::weapons::{ItemDefinitionIndex, ItemGenerationError};
 use crate::{Game, NotThreadSafe, Server};
 use sdk_raw::tf2::item_generation::ItemGeneration;
 use sdk_raw::tf2::item_schema;
-use std::ffi::{CStr, c_char, c_int};
+use std::borrow::Cow;
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::ptr::NonNull;
@@ -132,6 +134,22 @@ const CHECKED_STRINGS: [(u16, &CStr, &CStr); 3] = [
 	(49, c"Football Helmet", c"tf_wearable"),
 	(738, c"Pet Balloonicorn", c"tf_wearable"),
 ];
+
+/// The name the schema gives `class` where definitions name classes
+/// (`GetClassUsabilityStrings`), such as the keys of `model_player_per_class`.
+const fn class_usage(class: PlayerClass) -> &'static CStr {
+	match class {
+		PlayerClass::Scout => c"scout",
+		PlayerClass::Sniper => c"sniper",
+		PlayerClass::Soldier => c"soldier",
+		PlayerClass::Demoman => c"demoman",
+		PlayerClass::Medic => c"medic",
+		PlayerClass::Heavy => c"heavy",
+		PlayerClass::Pyro => c"pyro",
+		PlayerClass::Spy => c"spy",
+		PlayerClass::Engineer => c"engineer",
+	}
+}
 
 /// Definitions whose model on a player of a class the shipped schema fixes, to
 /// check the models' layout with: one model for every class, one by a base
@@ -452,15 +470,24 @@ impl<'s> ItemDefinition<'s> {
 	/// (`model_player`). `None` for a definition with neither, such as one whose
 	/// models only its styles name. A style an item has can show another model.
 	///
+	/// It is read from the definition's own key values (`m_pKVItem`), as the
+	/// game read it, since the game's `CTFItemDefinition` was found not laid
+	/// out as the bindings say (Bravo, 2026-12-09); a per-class model the game
+	/// formats from a base name is formatted alike, and owned.
+	///
 	/// Fails with [`ItemSchemaError::UnsupportedLayout`] unless the models of a
 	/// few definitions the shipped schema fixes read as it has them.
 	#[doc(alias(
+		"m_pKVItem",
 		"m_pszPlayerDisplayModel",
 		"GetPlayerDisplayModel",
 		"model_player",
 		"model_player_per_class"
 	))]
-	pub fn player_model(self, class: PlayerClass) -> Result<Option<&'s CStr>, ItemSchemaError> {
+	pub fn player_model(
+		self,
+		class: PlayerClass,
+	) -> Result<Option<Cow<'s, CStr>>, ItemSchemaError> {
 		match MODELS.get() {
 			// SAFETY: The schema keeps its definition through the callback, and the
 			// layout of its models was checked.
@@ -475,33 +502,45 @@ impl<'s> ItemDefinition<'s> {
 	///
 	/// # Safety
 	///
-	/// The schema keeps the definition, a `CTFItemDefinition` as all of TF2's
-	/// are, with its strings, through the callback.
-	unsafe fn read_player_model(self, class: PlayerClass) -> Option<&'s CStr> {
-		let tf = self.raw.as_ptr().cast::<sys::CTFItemDefinition>();
-		let index = usize::try_from(class.to_raw()).ok()?;
+	/// The schema keeps the definition, with its key values, through the
+	/// callback.
+	unsafe fn read_player_model(self, class: PlayerClass) -> Option<Cow<'s, CStr>> {
+		// SAFETY: The caller vouches for the definition, whose key values the
+		// schema keeps with it.
+		let item = unsafe { (&raw const (*self.raw.as_ptr()).m_pKVItem).read() };
+		// SAFETY: As above: the definition's own key values, as the game merged
+		// them with their prefabs, kept unchanged while the schema lives.
+		let item = unsafe { KeyValues::from_raw(NonNull::new(item)?) };
 
-		// SAFETY: The caller vouches for the definition. The class's index is in
-		// the per-class array, whose strings live as long as the definition.
-		let per_class = unsafe {
-			let models = &raw const (*tf).m_pszPlayerDisplayModel;
+		// Key values named for another definition are no definition's own.
+		if item.name()?.to_bytes() != self.index().to_string().as_bytes() {
+			return None;
+		}
 
-			if index >= (*models).len() {
-				return None;
+		let model = |model: Option<&'s CStr>| model.filter(|model| !model.is_empty());
+
+		if let Some(per_class) = item.find_key(c"model_player_per_class") {
+			let usage = class_usage(class);
+
+			if let Some(own) = model(per_class.find_key(usage).and_then(KeyValues::string)) {
+				return Some(Cow::Borrowed(own));
 			}
 
-			let model = (&raw const (*models)[index]).read();
+			// `InitPerClassStringArray` fills each `%s` with the class's name, but
+			// the Demoman's with `demo`, as his models are named.
+			if let Some(base) = model(per_class.find_key(c"basename").and_then(KeyValues::string)) {
+				let name = if class == PlayerClass::Demoman {
+					"demo"
+				} else {
+					usage.to_str().ok()?
+				};
+				let formatted = base.to_str().ok()?.replace("%s", name);
 
-			(!model.is_null()).then(|| CStr::from_ptr(model))
-		};
-
-		match per_class.filter(|model| !model.is_empty()) {
-			Some(model) => Some(model),
-
-			// SAFETY: As above.
-			None => unsafe { self.read_string(|raw| &raw const (*raw).m_pszBaseDisplayModel) }
-				.filter(|model| !model.is_empty()),
+				return CString::new(formatted).ok().map(Cow::Owned);
+			}
 		}
+
+		model(item.find_key(c"model_player").and_then(KeyValues::string)).map(Cow::Borrowed)
 	}
 
 	/// The untranslated type token of the definition (`item_type_name`), such
@@ -925,7 +964,7 @@ impl<'s> ItemSchema<'s> {
 			};
 
 			// SAFETY: The definition is the schema's, live through the callback.
-			if unsafe { definition.read_player_model(class) } != Some(model) {
+			if unsafe { definition.read_player_model(class) }.as_deref() != Some(model) {
 				return Ok(Some(false));
 			}
 		}
