@@ -3,8 +3,8 @@
 //! spawn flags, solidity values and teleporter types of
 //! `game/server/tf/tf_obj*.h`. Also the signatures and vtable slots of the
 //! `CBaseObject` methods that run as a building dies, finishes being built,
-//! starts upgrading, and is hit by a wrench, which `metamod_source`'s
-//! building hooks hook.
+//! starts upgrading, is hit by a wrench, and is repaired, which
+//! `metamod_source`'s building hooks hook.
 //!
 //! [`objects`](super::objects) holds the ABI of where buildings may be
 //! placed, and the search for building classes' vtables.
@@ -26,6 +26,29 @@ use std::mem::offset_of;
 #[doc(alias("CanBeUpgraded"))]
 pub type CanBeUpgradedFn =
 	unsafe extern "C" fn(this: *mut sys::CBaseEntity, player: *mut sys::CBaseEntity) -> bool;
+
+/// The signature of `CBaseObject::Command_Repair`,
+/// `int (CTFPlayer *, float, float, float, bool)`, with the building as its
+/// receiver, which repairs the building for the player's metal and returns
+/// the health it repaired.
+///
+/// `player` is the player's entity, who pays. `amount` times `modifier` is
+/// the most health to repair, and `metal_ratio` the health a metal repairs:
+/// 3 for a wrench's hit, 4 for a Rescue Ranger's bolt. TF2 rounds the cost up
+/// and lowers it to the player's metal, then repairs the cost times the ratio,
+/// held under the building's max health. `send_event` fires
+/// `building_healed` for the repair. The teleporter overrides it: it repairs
+/// 5 health a metal, whatever the ratio passed, and repairs its matching
+/// teleporter by as much, or that one alone when it needs no repair itself.
+#[doc(alias("Command_Repair"))]
+pub type CommandRepairFn = unsafe extern "C" fn(
+	this: *mut sys::CBaseEntity,
+	player: *mut sys::CBaseEntity,
+	amount: f32,
+	modifier: f32,
+	metal_ratio: f32,
+	send_event: bool,
+) -> c_int;
 
 /// The signature of `CBaseObject::FinishedBuilding`, `void ()`, with the
 /// building as its receiver, which the game calls as a building finishes
@@ -125,6 +148,19 @@ const _: fn(
 	sys::Vector,
 ) -> bool = |vtable| vtable.CBaseObject_InputWrenchHit;
 
+// The generated method takes the player, three C++ floats and a `bool`, and
+// returns an `int`.
+const _: fn(
+	&sys::CBaseObject__bindgen_vtable,
+) -> unsafe extern "C" fn(
+	*mut sys::CBaseObject,
+	*mut sys::CTFPlayer,
+	f32,
+	f32,
+	f32,
+	bool,
+) -> c_int = |vtable| vtable.CBaseObject_Command_Repair;
+
 // The generated method takes the player and returns a `bool`.
 const _: fn(
 	&sys::CBaseObject__bindgen_vtable,
@@ -155,6 +191,12 @@ const _: fn(&sys::CBaseObject__bindgen_vtable) -> unsafe extern "C" fn(*mut sys:
 #[doc(alias("CanBeUpgraded"))]
 pub const CAN_BE_UPGRADED_SLOT: usize =
 	vtable_slot!(sys::CBaseObject__bindgen_vtable, CBaseObject_CanBeUpgraded);
+
+/// The slot of `CBaseObject::Command_Repair` in a TF2 building's primary
+/// vtable, from the generated binding, which every building class keeps.
+#[doc(alias("Command_Repair"))]
+pub const COMMAND_REPAIR_SLOT: usize =
+	vtable_slot!(sys::CBaseObject__bindgen_vtable, CBaseObject_Command_Repair);
 
 /// The slot of `CBaseObject::DetonateObject` in a TF2 building's primary
 /// vtable, from the generated binding. It has the signature of
