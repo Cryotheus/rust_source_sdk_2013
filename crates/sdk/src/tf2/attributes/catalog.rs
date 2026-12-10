@@ -76,7 +76,7 @@ pub const AIRBLAST_VULNERABILITY_MULTIPLIER: AttributeDef<Multiplier> = Attribut
 
 /// Every definition of the catalog, in the order above, for attributes chosen
 /// while the plugin runs. [`find`] looks one up by name.
-pub const ALL: [AnyAttributeDef; 53] = [
+pub const ALL: [AnyAttributeDef; 54] = [
 	AnyAttributeDef::Amount(ADD_UBER_CHARGE_ON_HIT),
 	AnyAttributeDef::Flag(AIRBLAST_DISABLED),
 	AnyAttributeDef::Multiplier(AIRBLAST_VULNERABILITY_MULTIPLIER),
@@ -109,6 +109,7 @@ pub const ALL: [AnyAttributeDef; 53] = [
 	AnyAttributeDef::Amount(HEAL_ON_KILL),
 	AnyAttributeDef::Multiplier(HEALTH_FROM_PACKS_INCREASED),
 	AnyAttributeDef::Amount(HEALTH_REGEN),
+	AnyAttributeDef::Multiplier(INCREASE_BUFF_DURATION),
 	AnyAttributeDef::Amount(KILLSTREAK_TIER),
 	AnyAttributeDef::Amount(MAX_HEALTH_ADDITIVE_BONUS),
 	AnyAttributeDef::Amount(MAX_HEALTH_ADDITIVE_PENALTY),
@@ -486,6 +487,21 @@ pub const HEALTH_REGEN: AttributeDef<Amount> = AttributeDef::new(
 	DescriptionFormat::Additive,
 	0.0,
 	100.0,
+);
+
+/// `increase buff duration` (319, `mod_buff_duration`): scales how long the
+/// owner's rage buff lasts, from 1 to 10: the pulses a banner's buff gives,
+/// and so how slowly its rage drains, as the Mann vs. Machine upgrade does.
+/// The game reads it on the owner, from all of their items, as the buff
+/// starts and while its rage drains.
+#[doc(alias("increase buff duration"))]
+pub const INCREASE_BUFF_DURATION: AttributeDef<Multiplier> = AttributeDef::new(
+	319,
+	c"increase buff duration",
+	c"mod_buff_duration",
+	DescriptionFormat::Percentage,
+	1.0,
+	10.0,
 );
 
 /// `killstreak tier` (2025, `killstreak_tier`): the weapon's killstreak kit,
