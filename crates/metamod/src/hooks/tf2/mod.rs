@@ -37,6 +37,7 @@ pub mod player;
 pub mod projectile_target;
 pub mod removal;
 pub mod respawn;
+pub mod rocket_radius;
 pub mod round;
 pub mod rules;
 pub mod scoreboard;

@@ -7,10 +7,18 @@
 //! construction clocks, health, or completion state. Reverse construction
 //! and nonfinite native results are retained.
 //!
-//! Only the stock `CObjectDispenser` table is covered. Installation consumes
-//! one shared SourceHook manager. KHook may miss calls the game has inlined
-//! or devirtualized; observe a callback on each building before admitting a
-//! worker rather than treating registration as an activation witness.
+//! [`MetamodApi::hook_sentry_construction_rate`] hooks the same method in the
+//! `CObjectSentrygun` table, so that a sentry can build at a rate of its own:
+//! its callback answers a term added to the multiplier as TF2 adds its
+//! builder's (`sentry_build_rate_multiplier`, less 1), which TF2 reads only
+//! on the builder, so a sentry with none, such as one whose builder left,
+//! builds at the stock rate without it.
+//!
+//! Only the stock `CObjectDispenser` and `CObjectSentrygun` tables are
+//! covered. Each installation consumes one shared SourceHook manager. KHook
+//! may miss calls the game has inlined or devirtualized; observe a callback
+//! on each building before admitting a worker rather than treating
+//! registration as an activation witness.
 
 use crate::MetamodApi;
 
@@ -33,6 +41,13 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
+/// The current native multiplier and a callback-scoped sentry gun. Return a
+/// finite build-rate term of the sentry's own to add, as TF2 adds its
+/// builder's (`sentry_build_rate_multiplier`, less 1: -0.5 builds at half
+/// speed), or `None`. A term that would stop or reverse construction, and
+/// native reverse construction, keep the native multiplier.
+pub type ConstructionRateFn = for<'s> fn(Server<'s>, Entity<'s>, f32) -> Option<f32>;
+
 /// The current native multiplier and a callback-scoped stock dispenser.
 /// Return a finite nonnegative worker contribution to add, or `None`.
 /// Native reverse construction is preserved regardless of the callback.
@@ -43,10 +58,19 @@ const CONSTRUCTION_MULTIPLIER: VirtualFunction<GetConstructionMultiplierFn> =
 
 static ROUTE: ConstructionRoute = ConstructionRoute {
 	state: Cell::new(None),
+	combine: added_worker,
+};
+
+static SENTRY_ROUTE: ConstructionRoute = ConstructionRoute {
+	state: Cell::new(None),
+	combine: added_rate,
 };
 
 struct ConstructionRoute {
 	state: Cell<Option<RoutedConstruction>>,
+	/// Combines the native multiplier and the callback's answer, or keeps the
+	/// native multiplier with `None`.
+	combine: fn(f32, Option<f32>) -> Option<f32>,
 }
 
 impl Handler<GetConstructionMultiplierFn> for ConstructionRoute {
@@ -65,8 +89,8 @@ impl Handler<GetConstructionMultiplierFn> for ConstructionRoute {
 		// SAFETY: The stock class method receives a live primary entity base.
 		// Callbacks must defer removal until the native invocation returns.
 		let building = unsafe { Entity::from_live(server, building) };
-		let worker = (route.callback)(server, building, multiplier);
-		match added_worker(multiplier, worker) {
+		let answer = (route.callback)(server, building, multiplier);
+		match (self.combine)(multiplier, answer) {
 			Some(multiplier) => HookAction::Override(multiplier),
 			None => HookAction::Ignore,
 		}
@@ -99,6 +123,7 @@ impl DispenserConstructionHook {
 	}
 }
 
+/// Why a construction hook could not be installed.
 #[derive(Debug, thiserror::Error)]
 pub enum DispenserConstructionHookError {
 	#[error(transparent)]
@@ -112,6 +137,28 @@ struct RoutedConstruction {
 	binding: ServerBinding,
 	callback: ConstructionWorkerFn,
 	hook: HookId,
+}
+
+/// A sentry construction rate hook, retained for early removal. Metamod
+/// pauses and removes it with the plugin; no map entity is retained.
+#[must_use = "retain the hook to support explicitly removing it"]
+#[derive(Debug)]
+pub struct SentryConstructionHook {
+	hook: HookId,
+	_not_thread_safe: PhantomData<Rc<()>>,
+}
+
+impl SentryConstructionHook {
+	pub fn remove(self, api: MetamodApi<'_>) {
+		api.remove_hook(self.hook);
+		if SENTRY_ROUTE
+			.state
+			.get()
+			.is_some_and(|route| route.hook == self.hook)
+		{
+			SENTRY_ROUTE.state.set(None);
+		}
+	}
 }
 
 impl MetamodApi<'_> {
@@ -157,6 +204,51 @@ impl MetamodApi<'_> {
 		unsafe { self.install_dispenser_construction_workers(vtable.as_ptr(), binding, callback) }
 	}
 
+	/// Adds a sentry's own build-rate term after TF2's native construction
+	/// multiplier, its constructors' and its builder's terms included, for
+	/// every stock sentry gun. A callback panic retains the native multiplier.
+	///
+	/// # Safety
+	///
+	/// `targets` and `binding` must describe the same live TF2 module. The
+	/// stock CObjectSentrygun primary vtable must hold the generated
+	/// no-argument float GetConstructionMultiplier method at its slot and
+	/// remain loaded until plugin unload. RTTI and a generated signature
+	/// alone do not establish the running binary's ABI. Callbacks must
+	/// defer entity deletion as `Server::new` requires.
+	pub unsafe fn hook_sentry_construction_rate(
+		self,
+		targets: &ClassTargets<'_>,
+		binding: ServerBinding,
+		callback: ConstructionRateFn,
+	) -> Result<SentryConstructionHook, DispenserConstructionHookError> {
+		if binding.game() != Game::TeamFortress2 {
+			return Err(BuildingVtableError::WrongGame.into());
+		}
+		if SENTRY_ROUTE
+			.state
+			.get()
+			.is_some_and(|route| self.has_hook(route.hook))
+		{
+			return Err(HookError::AlreadyInstalled.into());
+		}
+		let vtable = targets
+			.find_all(
+				&[BuildingClass::Sentry.name()],
+				GET_CONSTRUCTION_MULTIPLIER_SLOT,
+			)
+			.pop()
+			.flatten()
+			.ok_or(BuildingVtableError::NotFound(BuildingClass::Sentry))?;
+		// SAFETY: The caller supplies the exact generated ABI and live module.
+		let hook =
+			unsafe { self.route_construction(vtable.as_ptr(), &SENTRY_ROUTE, binding, callback) }?;
+		Ok(SentryConstructionHook {
+			hook,
+			_not_thread_safe: PhantomData,
+		})
+	}
+
 	/// # Safety
 	/// The table stays live and holds GetConstructionMultiplierFn at the
 	/// generated slot on stock dispensers whose entity base is primary.
@@ -176,25 +268,54 @@ impl MetamodApi<'_> {
 		{
 			return Err(HookError::AlreadyInstalled.into());
 		}
+		// SAFETY: As the caller promises.
+		let hook = unsafe { self.route_construction(vtable, &ROUTE, binding, callback) }?;
+		Ok(DispenserConstructionHook {
+			hook,
+			_not_thread_safe: PhantomData,
+		})
+	}
+
+	/// Hooks the construction multiplier through `vtable` with `route`.
+	///
+	/// # Safety
+	/// The table stays live and holds GetConstructionMultiplierFn at the
+	/// generated slot on buildings whose entity base is primary.
+	unsafe fn route_construction(
+		self,
+		vtable: NonNull<*mut c_void>,
+		route: &'static ConstructionRoute,
+		binding: ServerBinding,
+		callback: ConstructionWorkerFn,
+	) -> Result<HookId, HookError> {
 		// SAFETY: As the caller promises for this generated stock-class slot.
 		let hook = unsafe {
 			self.add_hook(
 				CONSTRUCTION_MULTIPLIER,
 				HookTarget::vtable(vtable),
 				HookTiming::Post,
-				&ROUTE,
+				route,
 			)
 		}?;
-		ROUTE.state.set(Some(RoutedConstruction {
+		route.state.set(Some(RoutedConstruction {
 			binding,
 			callback,
 			hook,
 		}));
-		Ok(DispenserConstructionHook {
-			hook,
-			_not_thread_safe: PhantomData,
-		})
+		Ok(hook)
 	}
+}
+
+/// The native multiplier with a sentry's own build-rate `term` added, unless
+/// the multiplier reverses construction or is not finite, or the sum would
+/// not leave construction going forward.
+fn added_rate(multiplier: f32, term: Option<f32>) -> Option<f32> {
+	let term = term?;
+	if !multiplier.is_finite() || multiplier < 0.0 || !term.is_finite() {
+		return None;
+	}
+	let combined = multiplier + term;
+	(combined.is_finite() && combined > 0.0).then_some(combined)
 }
 
 fn added_worker(multiplier: f32, worker: Option<f32>) -> Option<f32> {
@@ -250,10 +371,62 @@ mod tests {
 		});
 	}
 
+	#[test]
+	fn a_sentrys_own_rate_is_added_only_while_construction_goes_forward() {
+		on_both(|harness| {
+			let table = table();
+			// SAFETY: The leaked fixture table holds the tested float signature at
+			// its generated slot.
+			let hook = unsafe {
+				harness.api().route_construction(
+					table,
+					&SENTRY_ROUTE,
+					tf2_binding(no_interfaces),
+					callback,
+				)
+			}
+			.unwrap();
+			let mut sentry = NativeDispenser {
+				vtable: table.as_ptr(),
+				multiplier: 1.0,
+				calls: 0,
+			};
+			PANIC.set(false);
+
+			// Half speed with no builder, and a carried sentry's redeploy bonus
+			// kept on top of it.
+			WORKER.set(Some(-0.5));
+			assert_eq!(multiplier(harness, &mut sentry), 0.5);
+			sentry.multiplier = 3.0;
+			assert_eq!(multiplier(harness, &mut sentry), 2.5);
+
+			// Reverse construction, a term that would stop it, and bad terms keep
+			// TF2's multiplier.
+			sentry.multiplier = -1.0;
+			assert_eq!(multiplier(harness, &mut sentry), -1.0);
+			sentry.multiplier = 1.0;
+			for term in [Some(-1.0), Some(-2.0), Some(f32::NAN), None] {
+				WORKER.set(term);
+				assert_eq!(multiplier(harness, &mut sentry), 1.0);
+			}
+
+			hook_remove(harness, hook);
+		});
+	}
+
 	fn callback(_: Server<'_>, _: Entity<'_>, native: f32) -> Option<f32> {
 		SEEN.set(Some(native));
 		assert!(!PANIC.get(), "fixture construction callback panic");
 		WORKER.get()
+	}
+
+	fn hook_remove(harness: &Harness, hook: HookId) {
+		SentryConstructionHook {
+			hook,
+			_not_thread_safe: PhantomData,
+		}
+		.remove(harness.api());
+		assert!(SENTRY_ROUTE.state.get().is_none());
 	}
 
 	fn install(harness: &Harness, table: NonNull<*mut c_void>) -> DispenserConstructionHook {

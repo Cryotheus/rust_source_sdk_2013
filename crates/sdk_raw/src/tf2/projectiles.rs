@@ -1,9 +1,22 @@
 //! TF2's numbers for its projectiles: the kinds of projectiles weapons fire
 //! (`ProjectileType_t`) from `game/shared/tf/tf_shareddefs.h`, which arrows
 //! network, and the modes of pipebombs from
-//! `game/shared/tf/tf_weapon_grenade_pipebomb.h`.
+//! `game/shared/tf/tf_weapon_grenade_pipebomb.h`, and the ABI of a rocket's
+//! blast radius getter.
 
+use crate::vtable_slot;
 use std::ffi::c_int;
+
+/// `float CTFBaseRocket::GetRadius()`, with the rocket as its receiver: the
+/// reach of its blast, a rocket's 146 units (`TF_ROCKET_RADIUS`) times its
+/// launcher's (`m_hLauncher`) `mult_explosion_radius`, which `Explode` passes
+/// to the radius damage it deals. `CTFProjectile_Rocket` keeps
+/// `CTFBaseRocket`'s.
+///
+/// A rocket starts with `CBaseEntity` through its primary bases, so the
+/// pointer needs no receiver adjustment.
+#[doc(alias("GetRadius"))]
+pub type RocketRadiusFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity) -> f32;
 
 // The MSVC binding describes the pipebomb's fields; the Itanium ABI lays out
 // a class's own fields in the same order.
@@ -19,12 +32,23 @@ const _: () = {
 	let _: fn(&Pipebomb) -> f32 = |pipebomb| pipebomb.m_flCreationTime;
 };
 
+// Keep the radius getter's signature tied to the generated declaration.
+const _: fn(
+	&sys::CTFBaseRocket__bindgen_vtable,
+) -> unsafe extern "C" fn(*mut sys::CTFBaseRocket) -> f32 = |vtable| vtable.CTFBaseRocket_GetRadius;
+
 /// The bytes from a pipebomb's networked mode (`m_iType`) to the time it was
 /// created (`m_flCreationTime`), a `float` that
 /// `CTFGrenadePipebombProjectile` declares right after the mode and does not
 /// network. TF2 measures from it how long the jars, balls and cleavers that
 /// derive from pipebombs flew.
 pub const CREATION_TIME_AFTER_TYPE: usize = 4;
+
+/// The slot of `CTFBaseRocket::GetRadius` in a rocket's primary vtable, from
+/// the generated binding.
+#[doc(alias("GetRadius"))]
+pub const ROCKET_GET_RADIUS_SLOT: usize =
+	vtable_slot!(sys::CTFBaseRocket__bindgen_vtable, CTFBaseRocket_GetRadius);
 
 /// `TF_GL_MODE_CANNONBALL`: a Loose Cannon's cannonball.
 pub const TF_GL_MODE_CANNONBALL: c_int = 3;
