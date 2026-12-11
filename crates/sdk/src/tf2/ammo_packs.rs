@@ -6,9 +6,16 @@
 //! [kind](AmmoPackKind) as it drops it, giving it the holiday's model and
 //! flying it by gravity instead of physics. [`AmmoPack::set_kind`] changes
 //! only the kind, which decides what a pickup grants beside the ammo.
+//!
+//! A pack keeps the ammo it grants by type ([`AmmoPack::ammo`]): a death's
+//! pack a share of the victim's weapons' and metal, a building's gib the metal
+//! the building's parts drop ([`AmmoPack::is_building_gib`]). Unless a plugin
+//! cancels it, the game removes a pack 30 seconds after it was dropped
+//! ([`AmmoPack::creation_time`]).
 
 use crate::datatables::{NetProp, NetPropError};
 use crate::entities::Entity;
+use crate::tf2::ammo::AmmoType;
 use crate::{Game, InterfaceError, Server};
 use sdk_raw::tf2::ammo_packs as raw;
 use std::ffi::{CStr, c_int};
@@ -42,7 +49,7 @@ impl<'s> AmmoPack<'s> {
 			.server_game_dll()?
 			.entity_net_prop(entity, c"m_vecInitialVelocity")?;
 
-		if initial_velocity.offset() < raw::PACK_TYPE_BEFORE_INITIAL_VELOCITY {
+		if initial_velocity.offset() < raw::OBJ_GIB_BEFORE_INITIAL_VELOCITY {
 			return Err(AmmoPackError::NotAmmoPack);
 		}
 
@@ -52,9 +59,64 @@ impl<'s> AmmoPack<'s> {
 		})
 	}
 
+	/// The ammo of `ammo_type` the pack grants as it is picked up
+	/// (`m_iAmmo`): metal for [`AmmoType::Metal`]. A pickup gives each
+	/// player as much of it as they have room for, and ignores what the
+	/// pack keeps of types their class has no use for.
+	#[doc(alias("m_iAmmo"))]
+	pub fn ammo(self, ammo_type: AmmoType) -> c_int {
+		// SAFETY: As for `set_ammo`, only reading.
+		unsafe { self.ammo_ptr(ammo_type).read_unaligned() }
+	}
+
+	fn ammo_ptr(self, ammo_type: AmmoType) -> *mut c_int {
+		// UNWRAP: An ammo type's index is from 1 to 6, within the 7 types.
+		let index = usize::try_from(ammo_type.to_raw()).unwrap();
+
+		self.field(raw::AMMO_BEFORE_INITIAL_VELOCITY)
+			.cast::<c_int>()
+			.wrapping_add(index)
+	}
+
+	/// The game time the pack was dropped at (`m_flCreationTime`).
+	#[doc(alias("m_flCreationTime"))]
+	pub fn creation_time(self) -> f32 {
+		// SAFETY: The pack is a live `CTFAmmoPack` during `'s` on the main
+		// thread, whose class declares its creation time 20 bytes before its
+		// networked initial velocity, as `new` checked lies within it.
+		unsafe {
+			self.field(raw::CREATION_TIME_BEFORE_INITIAL_VELOCITY)
+				.cast::<f32>()
+				.read_unaligned()
+		}
+	}
+
 	/// The pack's entity.
 	pub fn entity(self) -> Entity<'s> {
 		self.entity
+	}
+
+	/// The field `before` bytes before the pack's networked initial velocity.
+	fn field(self, before: usize) -> *mut u8 {
+		// SAFETY: `new` checked the offset is past every field's, inside the
+		// pack.
+		unsafe {
+			self.entity
+				.as_ptr()
+				.cast::<u8>()
+				.add(self.initial_velocity.offset() - before)
+		}
+	}
+
+	/// Whether a building dropped the pack as it fell apart (`m_bObjGib`),
+	/// which then grants only metal, and players pick up even while its
+	/// building's builder could not.
+	#[doc(alias("m_bObjGib"))]
+	pub fn is_building_gib(self) -> bool {
+		// SAFETY: The pack is a live `CTFAmmoPack` during `'s` on the main
+		// thread, whose class declares this `bool` 52 bytes before its
+		// networked initial velocity, as `new` checked lies within it.
+		unsafe { self.field(raw::OBJ_GIB_BEFORE_INITIAL_VELOCITY).read() != 0 }
 	}
 
 	/// What the pack grants beside its ammo (`m_PackType`). Fails with
@@ -68,19 +130,25 @@ impl<'s> AmmoPack<'s> {
 	}
 
 	fn kind_ptr(self) -> *mut c_int {
-		// SAFETY: `new` checked the offset is past the kind's, inside the pack.
-		unsafe {
-			self.entity
-				.as_ptr()
-				.cast::<u8>()
-				.add(self.initial_velocity.offset() - raw::PACK_TYPE_BEFORE_INITIAL_VELOCITY)
-				.cast::<c_int>()
-		}
+		self.field(raw::PACK_TYPE_BEFORE_INITIAL_VELOCITY)
+			.cast::<c_int>()
 	}
 
 	fn read_kind(self) -> c_int {
 		// SAFETY: As for `set_kind`, only reading.
 		unsafe { self.kind_ptr().read_unaligned() }
+	}
+
+	/// Sets the ammo of `ammo_type` the pack grants as it is picked up
+	/// (`m_iAmmo`), which clients never see. The game reads it only as the
+	/// pack is touched.
+	#[doc(alias("m_iAmmo"))]
+	pub fn set_ammo(self, ammo_type: AmmoType, count: c_int) {
+		// SAFETY: The pack is a live `CTFAmmoPack` during `'s` on the main
+		// thread, whose class declares an `int` for each of the 7 ammo types
+		// 48 bytes before its networked initial velocity, as `new` checked
+		// lies within it, and any count is valid.
+		unsafe { self.ammo_ptr(ammo_type).write_unaligned(count) }
 	}
 
 	/// Sets what the pack grants beside its ammo (`m_PackType`), which clients
