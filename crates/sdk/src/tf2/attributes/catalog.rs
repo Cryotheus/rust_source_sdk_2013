@@ -6,7 +6,8 @@
 //! legacy default type (no `attribute_type`), stored as a float (no
 //! `stored_as_integer`), not hidden, and read by a gameplay hook on the
 //! server; the three `halloween` spell attributes are the exception, hidden
-//! from item descriptions but read by gameplay hooks too. Attributes whose values index game tables (particles, killstreak
+//! from item descriptions but read by gameplay hooks too, and `is_festivized`
+//! is a cosmetic flag. Attributes whose values index game tables (particles, killstreak
 //! effects, item definitions, lookup tables, condition bit masks) are left
 //! out, as are string and other blob types.
 //!
@@ -76,7 +77,7 @@ pub const AIRBLAST_VULNERABILITY_MULTIPLIER: AttributeDef<Multiplier> = Attribut
 
 /// Every definition of the catalog, in the order above, for attributes chosen
 /// while the plugin runs. [`find`] looks one up by name.
-pub const ALL: [AnyAttributeDef; 54] = [
+pub const ALL: [AnyAttributeDef; 55] = [
 	AnyAttributeDef::Amount(ADD_UBER_CHARGE_ON_HIT),
 	AnyAttributeDef::Flag(AIRBLAST_DISABLED),
 	AnyAttributeDef::Multiplier(AIRBLAST_VULNERABILITY_MULTIPLIER),
@@ -110,6 +111,7 @@ pub const ALL: [AnyAttributeDef; 54] = [
 	AnyAttributeDef::Multiplier(HEALTH_FROM_PACKS_INCREASED),
 	AnyAttributeDef::Amount(HEALTH_REGEN),
 	AnyAttributeDef::Multiplier(INCREASE_BUFF_DURATION),
+	AnyAttributeDef::Flag(IS_FESTIVIZED),
 	AnyAttributeDef::Amount(KILLSTREAK_TIER),
 	AnyAttributeDef::Amount(MAX_HEALTH_ADDITIVE_BONUS),
 	AnyAttributeDef::Amount(MAX_HEALTH_ADDITIVE_PENALTY),
@@ -502,6 +504,22 @@ pub const INCREASE_BUFF_DURATION: AttributeDef<Multiplier> = AttributeDef::new(
 	DescriptionFormat::Percentage,
 	1.0,
 	10.0,
+);
+
+/// `is_festivized` (2053, `is_festivized`): the weapon is festivized, 1, which
+/// gives it the festive look and its name the "Festivized" prefix. A cosmetic
+/// flag, an exception to the gameplay attributes above: the shipped schema
+/// gives it TF2's legacy default type, stored as a float and not hidden, like
+/// the others, and nothing else reads it but the game's model and name
+/// selection.
+#[doc(alias("is_festivized", "festivized"))]
+pub const IS_FESTIVIZED: AttributeDef<Flag> = AttributeDef::new(
+	2053,
+	c"is_festivized",
+	c"is_festivized",
+	DescriptionFormat::Additive,
+	0.0,
+	1.0,
 );
 
 /// `killstreak tier` (2025, `killstreak_tier`): the weapon's killstreak kit,
