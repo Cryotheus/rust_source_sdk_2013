@@ -114,6 +114,10 @@ thread_local! {
 	/// leaked and frees as it drops. The pointer has no destructor to run as
 	/// the thread ends, after the module may have unloaded.
 	static REGISTRY: Cell<Option<NonNull<RefCell<Registry>>>> = const { Cell::new(None) };
+
+	/// How many [`LiftedLockouts`] are alive: while any is, calls are not
+	/// refused for a failed vote's lockout.
+	static LIFTED: Cell<usize> = const { Cell::new(0) };
 }
 
 // The tag fits after the longest name and its NUL.
@@ -424,6 +428,19 @@ impl Issue {
 			current: None,
 			lockouts: Vec::new(),
 		}
+	}
+}
+
+/// See [`lift_lockouts`].
+#[derive(Debug)]
+#[must_use = "dropping the guard puts the lockouts back at once"]
+pub struct LiftedLockouts {
+	_not_thread_safe: PhantomData<Rc<()>>,
+}
+
+impl Drop for LiftedLockouts {
+	fn drop(&mut self) {
+		LIFTED.set(LIFTED.get().saturating_sub(1));
 	}
 }
 
@@ -1065,6 +1082,19 @@ fn is_waiting_for_players(server: Server<'_>) -> bool {
 	waiting && !tournament
 }
 
+/// Lifts the lockouts of failed custom votes until the returned guard drops:
+/// calls made meanwhile are not refused because the same vote failed within
+/// `sv_vote_failure_timer`, though the lockouts stay for later calls. Hold it
+/// over one player's `callvote`, as with
+/// [`VoteController::lift_cooldowns`](super::vote_controllers::VoteController::lift_cooldowns).
+pub fn lift_lockouts() -> LiftedLockouts {
+	LIFTED.set(LIFTED.get() + 1);
+
+	LiftedLockouts {
+		_not_thread_safe: PhantomData,
+	}
+}
+
 /// `ListIssueDetails`: prints how to call the vote, if it is offered.
 unsafe extern "C" fn list_issue_details(this: *mut sys::CBaseIssue, player: *mut sys::CBasePlayer) {
 	let Some((binding, vote)) = lookup(this) else {
@@ -1430,6 +1460,7 @@ unsafe extern "C" fn request_call_vote(
 
 	let accepted = with_issue(this, |issue| {
 		if !call.is_server_request()
+			&& LIFTED.get() == 0
 			&& let Some(remaining) =
 				now.and_then(|now| locked_out(&issue.lockouts, &text.argument, now))
 		{
