@@ -1238,6 +1238,47 @@ impl<'s> Building<'s> {
 		Ok(handles.len())
 	}
 
+	/// Makes `player` the building's builder (`m_hBuilder`) again after
+	/// [`Self::clear_builder`] left it to no one for a moment: unlike
+	/// [`Self::set_builder`], it sets the handle alone, so neither the
+	/// building's team nor the player's list of buildings changes. For a
+	/// building that a moment's work, such as its builder's movement, must
+	/// find no longer theirs, whose list still holds it.
+	///
+	/// Fails with [`BuildingError::NotTfPlayer`] unless `player`'s datamaps
+	/// include `CTFPlayer`, with [`BuildingError::HasBuilder`] for a building
+	/// that has a builder, and with [`BuildingError::MarkedForDeletion`] or
+	/// [`BuildingError::Dying`] for a building, or player, being removed.
+	#[doc(alias("m_hBuilder"))]
+	pub fn restore_builder(self, player: Entity<'s>) -> Result<(), BuildingError> {
+		if !player.has_data_map_class(c"CTFPlayer") {
+			return Err(BuildingError::NotTfPlayer);
+		}
+
+		if self.entity.is_marked_for_deletion() || player.is_marked_for_deletion() {
+			return Err(BuildingError::MarkedForDeletion);
+		}
+
+		if self.is_dying() {
+			return Err(BuildingError::Dying);
+		}
+
+		if self.builder()?.is_some() {
+			return Err(BuildingError::HasBuilder);
+		}
+
+		let engine = self.server.valve_engine()?;
+
+		// SAFETY: A player's handle is what the game sets as a building's
+		// builder (`CBaseObject::SetBuilder`), and `player` is a live player.
+		unsafe {
+			self.net_prop(c"m_hBuilder")?
+				.set_handle(engine, self.entity, player.handle())
+		}?;
+
+		Ok(())
+	}
+
 	/// The sapper on the building, or `None` if none is. A sapper's blueprint
 	/// is on no building, and a sapper marked for deletion is skipped.
 	#[doc(alias("GetSapper", "GetObjectOfTypeOnMe"))]
