@@ -53,6 +53,14 @@ pub type BodyTargetFn = unsafe extern "C" fn(
 /// [`PHYSICS_SIMULATE_SLOT`] and [`UPDATE_ON_REMOVE_SLOT`].
 pub type EntityFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity);
 
+/// The signature of `CTFWeaponBaseGun::FireBullet`,
+/// `void (CTFPlayer *player)`, at [`FIRE_BULLET_SLOT`]: fires the gun's
+/// bullets for the player holding it, through `FX_FireBullets`, each traced
+/// and dealing its damage as it goes.
+#[doc(alias("FireBullet"))]
+pub type FireBulletFn =
+	unsafe extern "C" fn(this: *mut sys::CBaseEntity, player: *mut sys::CBaseEntity);
+
 /// The signature of `CBaseEntity::FireBullets`,
 /// `void (const FireBulletsInfo_t &info)`, at [`FIRE_BULLETS_SLOT`]: fires
 /// `info.m_iShots` bullets, tracing each, drawing their tracers and impacts,
@@ -117,6 +125,12 @@ pub type ShouldCollideFn =
 /// `float (int weaponMode)`, at [`GET_SMACK_TIME_SLOT`].
 #[doc(alias("GetSmackTime"))]
 pub type SmackTimeFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity, mode: c_int) -> f32;
+
+/// The signature of `CBaseEntity::VPhysicsUpdate`,
+/// `void (IPhysicsObject *physics)`, at [`VPHYSICS_UPDATE_SLOT`].
+#[doc(alias("VPhysicsUpdate"))]
+pub type VPhysicsUpdateFn =
+	unsafe extern "C" fn(this: *mut sys::CBaseEntity, physics: *mut sys::IPhysicsObject);
 
 /// The signature of a character's virtual methods that take a weapon and
 /// return nothing, `void (CBaseCombatWeapon *weapon)`: that of
@@ -243,6 +257,25 @@ const _: () = {
 		|vtable| vtable.CTFPlayer_PostThink;
 };
 
+// `game/shared/tf/tf_weaponbase_gun.h` declares `FireBullet` among the
+// methods that fire each kind of projectile, after `ModifyProjectile`, and the
+// generated binding of both platforms gives it the signature of
+// `FireBulletFn`, with the gun and its player for `this` and the argument.
+const _: () = {
+	let _: fn(
+		&sys::CTFWeaponBaseGun__bindgen_vtable,
+	) -> unsafe extern "C" fn(*mut sys::CTFWeaponBaseGun, *mut sys::CTFPlayer) =
+		|vtable| vtable.CTFWeaponBaseGun_FireBullet;
+
+	assert!(
+		FIRE_BULLET_SLOT
+			== vtable_slot!(
+				sys::CTFWeaponBaseGun__bindgen_vtable,
+				CTFWeaponBaseGun_ModifyProjectile
+			) + 1
+	);
+};
+
 // SourceMod's `gamedata/sdkhooks.games/engine.ep2v.txt` lists `VPhysicsUpdate`
 // at 164 on Windows and 165 on Linux in its `tf` section, which
 // `game/server/baseentity.h` declares after `ForceVPhysicsCollide` and
@@ -253,6 +286,12 @@ const _: () = {
 
 	assert!(vphysics_update == 163 + CppDestructors::VTABLE_SLOTS);
 	assert!(FORCE_VPHYSICS_COLLIDE_SLOT + 2 == vphysics_update);
+	assert!(VPHYSICS_UPDATE_SLOT == vphysics_update);
+
+	let _: fn(
+		&sys::CBaseEntity__bindgen_vtable,
+	) -> unsafe extern "C" fn(*mut sys::CBaseEntity, *mut sys::IPhysicsObject) =
+		|vtable| vtable.CBaseEntity_VPhysicsUpdate;
 
 	let _: fn(&sys::CBaseEntity__bindgen_vtable) -> ForceVPhysicsCollideFn =
 		|vtable| vtable.CBaseEntity_ForceVPhysicsCollide;
@@ -468,6 +507,17 @@ pub const CALC_IS_ATTACK_CRITICAL_HELPER_SLOT: usize = vtable_slot!(
 pub const CAN_BE_AUTOBALANCED_SLOT: usize =
 	vtable_slot!(sys::CTFPlayer__bindgen_vtable, CTFPlayer_CanBeAutobalanced);
 
+/// The slot of `CTFWeaponBaseGun::FireBullet` in a TF2 gun's primary vtable,
+/// from the generated binding: the method in which a player's gun that fires
+/// bullets fires them, as its attack fires its projectile, each bullet traced
+/// from the player's eyes and dealing its damage as it goes. The Scattergun
+/// overrides it, and calls it.
+#[doc(alias("FireBullet"))]
+pub const FIRE_BULLET_SLOT: usize = vtable_slot!(
+	sys::CTFWeaponBaseGun__bindgen_vtable,
+	CTFWeaponBaseGun_FireBullet
+);
+
 /// The slot of `CBaseEntity::FireBullets` in an entity's primary vtable, from
 /// the generated binding: the method that fires a sentry gun's bullets.
 #[doc(alias("FireBullets"))]
@@ -605,6 +655,16 @@ pub const SHOULD_COLLIDE_SLOT: usize =
 #[doc(alias("UpdateOnRemove"))]
 pub const UPDATE_ON_REMOVE_SLOT: usize =
 	vtable_slot!(sys::CBaseEntity__bindgen_vtable, CBaseEntity_UpdateOnRemove);
+
+/// The slot of `CBaseEntity::VPhysicsUpdate` in an entity's primary vtable,
+/// from the generated binding: the method VPhysics calls once a tick for each
+/// physics object that moved, after the tick's simulation, in which the
+/// entity follows the object. TF2's grenades, jars and thrown balls and
+/// cleavers trace ahead in it, and bounce off or touch the players and
+/// buildings they would hit.
+#[doc(alias("VPhysicsUpdate"))]
+pub const VPHYSICS_UPDATE_SLOT: usize =
+	vtable_slot!(sys::CBaseEntity__bindgen_vtable, CBaseEntity_VPhysicsUpdate);
 
 /// The slot of `CTFPlayer::Weapon_CanSwitchTo` in a TF2 player's primary
 /// vtable, from the generated binding: the method that decides whether the

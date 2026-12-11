@@ -87,6 +87,12 @@ pub trait DerivesFrom<B: ClassKind>: ClassKind {}
 
 impl<K: ClassKind> DerivesFrom<K> for K {}
 
+/// `CTFWeaponBaseGun`: TF2's weapons that fire, from the Scattergun and the
+/// rocket launchers to the Medi Gun and the flame throwers.
+#[doc(alias("CTFWeaponBaseGun"))]
+#[derive(Debug)]
+pub enum TfGun {}
+
 /// `CTFWeaponBaseMelee`: TF2's melee weapons, from the Bat to the Heavy's
 /// fists and the Spy's knife.
 #[doc(alias("CTFWeaponBaseMelee"))]
@@ -129,6 +135,7 @@ kinds! {
 	BaseObject: c"CBaseObject", sys::CBaseObject__bindgen_vtable, [BaseEntity, CombatCharacter];
 	CombatCharacter: c"CBaseCombatCharacter", sys::CBaseCombatCharacter__bindgen_vtable, [BaseEntity];
 	CombatWeapon: c"CBaseCombatWeapon", sys::CBaseCombatWeapon__bindgen_vtable, [BaseEntity];
+	TfGun: c"CTFWeaponBaseGun", sys::CTFWeaponBaseGun__bindgen_vtable, [BaseEntity, CombatWeapon, TfWeapon];
 	TfMeleeWeapon: c"CTFWeaponBaseMelee", sys::CTFWeaponBaseMelee__bindgen_vtable, [BaseEntity, CombatWeapon, TfWeapon];
 	TfPlayer: c"CTFPlayer", sys::CTFPlayer__bindgen_vtable, [BaseEntity, CombatCharacter];
 	TfPointManager: c"CTFPointManager", sys::CTFPointManager__bindgen_vtable, [BaseEntity];

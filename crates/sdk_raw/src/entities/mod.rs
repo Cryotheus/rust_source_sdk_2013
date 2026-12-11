@@ -455,6 +455,62 @@ pub const FSOLID_USE_TRIGGER_BOUNDS: u16 = 0x0080;
 /// throughout its volume, as water does.
 pub const FSOLID_VOLUME_CONTENTS: u16 = 0x0020;
 
+/// `FVPHYSICS_CONSTRAINT_STATIC` from `game/shared/physics_shared.h`, a game
+/// flag of a physics object (`IPhysicsObject::GetGameFlags`): the object is
+/// constrained to the world, so it behaves like a static one. Two objects that
+/// both have it never collide (`CCollisionEvent::ShouldCollide`), and neither
+/// deals the other impact damage.
+pub const FVPHYSICS_CONSTRAINT_STATIC: u16 = 0x0002;
+
+/// `FVPHYSICS_DMG_DISSOLVE` from `game/shared/physics_shared.h`, a game flag
+/// of a physics object: its impacts dissolve what they hurt.
+pub const FVPHYSICS_DMG_DISSOLVE: u16 = 0x0200;
+
+/// `FVPHYSICS_DMG_SLICE` from `game/shared/physics_shared.h`, a game flag of a
+/// physics object: its impacts slice, not only bludgeon.
+pub const FVPHYSICS_DMG_SLICE: u16 = 0x0001;
+
+/// `FVPHYSICS_HEAVY_OBJECT` from `game/shared/physics_shared.h`, a game flag
+/// of a physics object: its impacts deal heavy damage whatever its mass.
+pub const FVPHYSICS_HEAVY_OBJECT: u16 = 0x0020;
+
+/// `FVPHYSICS_MULTIOBJECT_ENTITY` from `game/shared/physics_shared.h`, a game
+/// flag of a physics object: it is one of an entity's several objects.
+pub const FVPHYSICS_MULTIOBJECT_ENTITY: u16 = 0x0010;
+
+/// `FVPHYSICS_NO_IMPACT_DMG` from `game/shared/physics_shared.h`, a game flag
+/// of a physics object: its impacts hurt nothing.
+pub const FVPHYSICS_NO_IMPACT_DMG: u16 = 0x0400;
+
+/// `FVPHYSICS_NO_NPC_IMPACT_DMG` from `game/shared/physics_shared.h`, a game
+/// flag of a physics object: its impacts hurt no NPC.
+pub const FVPHYSICS_NO_NPC_IMPACT_DMG: u16 = 0x0800;
+
+/// `FVPHYSICS_NO_PLAYER_PICKUP` from `game/shared/physics_shared.h`, a game
+/// flag of a physics object: players cannot pick it up.
+pub const FVPHYSICS_NO_PLAYER_PICKUP: u16 = 0x0080;
+
+/// `FVPHYSICS_NO_SELF_COLLISIONS` from `game/shared/physics_shared.h`, a game
+/// flag of a physics object: it does not collide with the entity's other
+/// objects.
+pub const FVPHYSICS_NO_SELF_COLLISIONS: u16 = 0x8000;
+
+/// `FVPHYSICS_PART_OF_RAGDOLL` from `game/shared/physics_shared.h`, a game
+/// flag of a physics object: it is a part of a ragdoll.
+pub const FVPHYSICS_PART_OF_RAGDOLL: u16 = 0x0008;
+
+/// `FVPHYSICS_PENETRATING` from `game/shared/physics_shared.h`, a game flag of
+/// a physics object: it is stuck inside another.
+pub const FVPHYSICS_PENETRATING: u16 = 0x0040;
+
+/// `FVPHYSICS_PLAYER_HELD` from `game/shared/physics_shared.h`, a game flag of
+/// a physics object: a player holds it.
+pub const FVPHYSICS_PLAYER_HELD: u16 = 0x0004;
+
+/// `FVPHYSICS_WAS_THROWN` from `game/shared/physics_shared.h`, a game flag of
+/// a physics object: a player threw it.
+pub const FVPHYSICS_WAS_THROWN: u16 = 0x0100;
+
 /// `CBaseEntity::GetDataDescMap` in the Source SDK 2013 primary vtable.
 /// Derived from `game/server/cbase.h` with the MSVC ABI model on Windows and
 /// the Itanium ABI model on Linux.

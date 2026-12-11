@@ -6,6 +6,9 @@
 //! - [`MetamodApi::hook_melee_smacks`] runs before
 //!   `CTFWeaponBaseMelee::GetSmackTime`, as a melee weapon swings and times
 //!   when the swing lands, and can keep it from landing.
+//! - [`MetamodApi::hook_gun_bullets`] runs around
+//!   `CTFWeaponBaseGun::FireBullet`, in which a player's gun that fires
+//!   bullets traces them and deals their damage.
 //! - [`MetamodApi::hook_weapon_frames`] runs around
 //!   `CBaseCombatWeapon::ItemPostFrame`, in which a player's active weapon
 //!   runs its attacks and reloads, after the movement of each of the player's
@@ -42,12 +45,12 @@ use source_sdk_2013::entities::Entity;
 use source_sdk_2013::raw::tf2::player::WEAPON_SWITCH_SLOT;
 
 use source_sdk_2013::raw::tf2::virtuals::{
-	EntityFn, GET_SMACK_TIME_SLOT, ITEM_POST_FRAME_SLOT, PredicateFn, RELOAD_SLOT,
-	SECONDARY_ATTACK_SLOT, SmackTimeFn, WEAPON_CAN_SWITCH_TO_SLOT, WEAPON_EQUIP_SLOT, WeaponFn,
-	WeaponPredicateFn, WeaponSwitchFn,
+	EntityFn, FIRE_BULLET_SLOT, FireBulletFn, GET_SMACK_TIME_SLOT, ITEM_POST_FRAME_SLOT,
+	PredicateFn, RELOAD_SLOT, SECONDARY_ATTACK_SLOT, SmackTimeFn, WEAPON_CAN_SWITCH_TO_SLOT,
+	WEAPON_EQUIP_SLOT, WeaponFn, WeaponPredicateFn, WeaponSwitchFn,
 };
 
-use source_sdk_2013::tf2::class_targets::{CombatWeapon, TfMeleeWeapon, TfPlayer};
+use source_sdk_2013::tf2::class_targets::{CombatWeapon, TfGun, TfMeleeWeapon, TfPlayer};
 use source_sdk_2013::{Server, ServerBinding, sys};
 use std::ptr::NonNull;
 
@@ -77,6 +80,9 @@ pub type WeaponFrameFn = for<'s> fn(Server<'s>, HookTiming, Entity<'s>);
 
 /// Before the game's method, then after it.
 const AROUND: &[HookTiming] = &[HookTiming::Post, HookTiming::Pre];
+
+/// `FireBullet` in a TF2 gun's primary vtable.
+const FIRE_BULLET: VirtualFunction<FireBulletFn> = VirtualFunction::new(FIRE_BULLET_SLOT);
 
 /// `GetSmackTime` in a TF2 melee weapon's primary vtable.
 const GET_SMACK_TIME: VirtualFunction<SmackTimeFn> = VirtualFunction::new(GET_SMACK_TIME_SLOT);
@@ -131,6 +137,38 @@ pub enum WeaponAction {
 }
 
 impl MetamodApi<'_> {
+	/// Runs `callback` before and after each `CTFWeaponBaseGun::FireBullet` of
+	/// the guns of the classes the returned hooks cover, which are none until
+	/// [`ClassHooks::cover`] covers them: as a player's gun that fires bullets
+	/// fires them, from its attack. The game traces each of the bullets, deals
+	/// each its damage and draws its impact within the call, so the call bounds
+	/// the traces of the bullets, which other traces of the attack, such as the
+	/// player's lag compensation's, come before and after.
+	///
+	/// Only guns whose projectile is a bullet call it, such as scatterguns,
+	/// pistols, shotguns, miniguns, SMGs, sniper rifles and revolvers, whatever
+	/// their class. The bullets of sentry guns go through
+	/// [`MetamodApi::hook_bullets`] instead.
+	///
+	/// `binding` must describe the running server. The callback must not
+	/// delete entities immediately, as [`Server::new`] requires.
+	pub fn hook_gun_bullets(
+		self,
+		binding: ServerBinding,
+		callback: WeaponFrameFn,
+	) -> ClassHooks<TfGun> {
+		ClassHooks::new(
+			binding,
+			callback,
+			FIRE_BULLET,
+			AROUND,
+			|server, callback, gun, call| {
+				callback(server, call.timing(), gun);
+				HookAction::Ignore
+			},
+		)
+	}
+
 	/// Runs `callback` before each `CTFWeaponBaseMelee::GetSmackTime` of the
 	/// melee weapons of the classes the returned hooks cover, which are none
 	/// until [`ClassHooks::cover`] covers them: as a melee weapon swings, and

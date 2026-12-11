@@ -32,7 +32,11 @@ use sdk_raw::entities::{
 	EFL_NO_GAME_PHYSICS_SIMULATION, EFL_NO_MEGAPHYSCANNON_RAGDOLL, EFL_NO_PHYSCANNON_INTERACTION,
 	EFL_NO_ROTORWASH_PUSH, EFL_NO_THINK_FUNCTION, EFL_NO_WATER_VELOCITY_CHANGE, EFL_NOCLIP_ACTIVE,
 	EFL_NOTIFY, EFL_SERVER_ONLY, EFL_SETTING_UP_BONES, EFL_TOUCHING_FLUID,
-	EFL_USE_PARTITION_WHEN_NOT_SOLID, find_physics_object_field,
+	EFL_USE_PARTITION_WHEN_NOT_SOLID, FVPHYSICS_CONSTRAINT_STATIC, FVPHYSICS_DMG_DISSOLVE,
+	FVPHYSICS_DMG_SLICE, FVPHYSICS_HEAVY_OBJECT, FVPHYSICS_MULTIOBJECT_ENTITY,
+	FVPHYSICS_NO_IMPACT_DMG, FVPHYSICS_NO_NPC_IMPACT_DMG, FVPHYSICS_NO_PLAYER_PICKUP,
+	FVPHYSICS_NO_SELF_COLLISIONS, FVPHYSICS_PART_OF_RAGDOLL, FVPHYSICS_PENETRATING,
+	FVPHYSICS_PLAYER_HELD, FVPHYSICS_WAS_THROWN, find_physics_object_field,
 };
 
 use sdk_raw::vcall;
@@ -734,6 +738,26 @@ impl<'s> PhysicsObject<'s> {
 		self.entity
 	}
 
+	/// The flags the game keeps on the object for its own rules
+	/// (`GetGameFlags`).
+	///
+	/// Fails as the [type's documentation](Self) says, without reading the
+	/// object.
+	///
+	/// # Panics
+	///
+	/// As [`collisions_enabled`](Self::collisions_enabled).
+	#[doc(alias("GetGameFlags"))]
+	pub fn game_flags(self) -> Result<PhysicsGameFlags, PhysicsObjectError> {
+		let object = self.live()?;
+
+		// SAFETY: As for `collisions_enabled`.
+		let flags =
+			unsafe { vcall!(object.as_ptr().cast_const() => IPhysicsObject_GetGameFlags()) };
+
+		Ok(PhysicsGameFlags::from_bits_retain(flags))
+	}
+
 	/// The object, after checking that its entity is not to be removed and
 	/// still holds it, in an element in use for a list's.
 	fn live(self) -> Result<NonNull<sys::IPhysicsObject>, PhysicsObjectError> {
@@ -795,6 +819,105 @@ impl<'s> PhysicsObject<'s> {
 		unsafe { vcall!(object.as_ptr() => IPhysicsObject_EnableCollisions(enabled)) };
 		Ok(())
 	}
+
+	/// Sets the flags the game keeps on the object for its own rules
+	/// (`SetGameFlags`), and has the physics library ask again whether the object
+	/// collides with each object near it (`RecheckCollisionFilter`), as the game
+	/// decides that by the flags, among others, and the library keeps a pair's
+	/// answer while the objects stay near.
+	///
+	/// Only call this outside of VPhysics' simulation, as the
+	/// [type's documentation](Self#vphysics-simulation) says, such as from a game
+	/// frame or an entity's `VPhysicsUpdate`. Fails as it says too, without
+	/// changing the object, and with [`PhysicsObjectError::Simulating`] within a
+	/// [`PhysicsCallbackScope`].
+	///
+	/// # Panics
+	///
+	/// As [`collisions_enabled`](Self::collisions_enabled).
+	#[doc(alias("SetGameFlags", "RecheckCollisionFilter"))]
+	pub fn set_game_flags(self, flags: PhysicsGameFlags) -> Result<(), PhysicsObjectError> {
+		if PhysicsCallbackScope::is_entered() {
+			return Err(PhysicsObjectError::Simulating);
+		}
+
+		let object = self.live()?;
+
+		// SAFETY: As for `set_collisions_enabled`: the flags are the object's own
+		// field, and the library rechecks its own pairs, which must not happen
+		// while it simulates.
+		unsafe {
+			vcall!(object.as_ptr() => IPhysicsObject_SetGameFlags(flags.bits()));
+			vcall!(object.as_ptr() => IPhysicsObject_RecheckCollisionFilter());
+		}
+
+		Ok(())
+	}
+
+	/// Sets the object's velocity in the world, in units a second, and its
+	/// angular velocity, in degrees a second about its own axes
+	/// (`SetVelocity`), as the game sets a grenade's as it bounces off a player
+	/// (`CTFWeaponBaseGrenadeProj::VPhysicsUpdate`). An object whose motion is
+	/// disabled keeps still.
+	///
+	/// Only call this outside of VPhysics' simulation, as the
+	/// [type's documentation](Self#vphysics-simulation) says, such as from an
+	/// entity's `VPhysicsUpdate`, which VPhysics calls once the tick's step is
+	/// over. Fails as it says too, without changing the object, and with
+	/// [`PhysicsObjectError::Simulating`] within a [`PhysicsCallbackScope`].
+	///
+	/// # Panics
+	///
+	/// As [`collisions_enabled`](Self::collisions_enabled).
+	#[doc(alias("SetVelocity"))]
+	pub fn set_velocity(self, velocity: Vector, angular: Vector) -> Result<(), PhysicsObjectError> {
+		if PhysicsCallbackScope::is_entered() {
+			return Err(PhysicsObjectError::Simulating);
+		}
+
+		let object = self.live()?;
+		let velocity = sys::Vector::from(velocity);
+		let angular = sys::Vector::from(angular);
+
+		// SAFETY: As for `set_collisions_enabled`, with two readable vectors,
+		// which the method only reads.
+		unsafe {
+			vcall!(object.as_ptr() => IPhysicsObject_SetVelocity(&raw const velocity, &raw const angular))
+		};
+		Ok(())
+	}
+
+	/// The object's velocity in the world, in units a second, and its angular
+	/// velocity, in degrees a second about its own axes (`GetVelocity`).
+	///
+	/// Fails as the [type's documentation](Self) says, without reading the
+	/// object.
+	///
+	/// # Panics
+	///
+	/// As [`collisions_enabled`](Self::collisions_enabled).
+	#[doc(alias("GetVelocity"))]
+	pub fn velocity(self) -> Result<(Vector, Vector), PhysicsObjectError> {
+		let object = self.live()?;
+		let mut velocity = sys::Vector {
+			x: 0.0,
+			y: 0.0,
+			z: 0.0,
+		};
+		let mut angular = sys::Vector {
+			x: 0.0,
+			y: 0.0,
+			z: 0.0,
+		};
+
+		// SAFETY: As for `collisions_enabled`, with two writable vectors for the
+		// method to fill in, which it only writes.
+		unsafe {
+			vcall!(object.as_ptr().cast_const() => IPhysicsObject_GetVelocity(&raw mut velocity, &raw mut angular));
+		}
+
+		Ok((velocity.into(), angular.into()))
+	}
 }
 
 /// Why a [`PhysicsObject`] could not be used.
@@ -814,6 +937,74 @@ pub enum PhysicsObjectError {
 	/// simulates.
 	#[error("collisions cannot change during a VPhysics callback")]
 	Simulating,
+}
+
+bitflags::bitflags! {
+	/// The flags the game keeps on a physics object for its own rules
+	/// (`IPhysicsObject::GetGameFlags`), the `FVPHYSICS_*` values from
+	/// `game/shared/physics_shared.h`. The game reads them as it decides
+	/// whether two objects collide (`CCollisionEvent::ShouldCollide`) and how
+	/// much their impacts hurt.
+	#[doc(alias("GetGameFlags", "SetGameFlags"))]
+	#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+	pub struct PhysicsGameFlags: u16 {
+		/// `FVPHYSICS_CONSTRAINT_STATIC`: the object is constrained to the
+		/// world, so it behaves like a static one. Two objects that both have
+		/// it never collide, and neither deals the other impact damage.
+		#[doc(alias("FVPHYSICS_CONSTRAINT_STATIC"))]
+		const CONSTRAINT_STATIC = FVPHYSICS_CONSTRAINT_STATIC;
+
+		/// `FVPHYSICS_DMG_DISSOLVE`: its impacts dissolve what they hurt.
+		#[doc(alias("FVPHYSICS_DMG_DISSOLVE"))]
+		const DMG_DISSOLVE = FVPHYSICS_DMG_DISSOLVE;
+
+		/// `FVPHYSICS_DMG_SLICE`: its impacts slice, not only bludgeon.
+		#[doc(alias("FVPHYSICS_DMG_SLICE"))]
+		const DMG_SLICE = FVPHYSICS_DMG_SLICE;
+
+		/// `FVPHYSICS_HEAVY_OBJECT`: its impacts deal heavy damage whatever its
+		/// mass.
+		#[doc(alias("FVPHYSICS_HEAVY_OBJECT"))]
+		const HEAVY_OBJECT = FVPHYSICS_HEAVY_OBJECT;
+
+		/// `FVPHYSICS_MULTIOBJECT_ENTITY`: it is one of an entity's several
+		/// objects.
+		#[doc(alias("FVPHYSICS_MULTIOBJECT_ENTITY"))]
+		const MULTIOBJECT_ENTITY = FVPHYSICS_MULTIOBJECT_ENTITY;
+
+		/// `FVPHYSICS_NO_IMPACT_DMG`: its impacts hurt nothing.
+		#[doc(alias("FVPHYSICS_NO_IMPACT_DMG"))]
+		const NO_IMPACT_DMG = FVPHYSICS_NO_IMPACT_DMG;
+
+		/// `FVPHYSICS_NO_NPC_IMPACT_DMG`: its impacts hurt no NPC.
+		#[doc(alias("FVPHYSICS_NO_NPC_IMPACT_DMG"))]
+		const NO_NPC_IMPACT_DMG = FVPHYSICS_NO_NPC_IMPACT_DMG;
+
+		/// `FVPHYSICS_NO_PLAYER_PICKUP`: players cannot pick it up.
+		#[doc(alias("FVPHYSICS_NO_PLAYER_PICKUP"))]
+		const NO_PLAYER_PICKUP = FVPHYSICS_NO_PLAYER_PICKUP;
+
+		/// `FVPHYSICS_NO_SELF_COLLISIONS`: it does not collide with the
+		/// entity's other objects.
+		#[doc(alias("FVPHYSICS_NO_SELF_COLLISIONS"))]
+		const NO_SELF_COLLISIONS = FVPHYSICS_NO_SELF_COLLISIONS;
+
+		/// `FVPHYSICS_PART_OF_RAGDOLL`: it is a part of a ragdoll.
+		#[doc(alias("FVPHYSICS_PART_OF_RAGDOLL"))]
+		const PART_OF_RAGDOLL = FVPHYSICS_PART_OF_RAGDOLL;
+
+		/// `FVPHYSICS_PENETRATING`: it is stuck inside another object.
+		#[doc(alias("FVPHYSICS_PENETRATING"))]
+		const PENETRATING = FVPHYSICS_PENETRATING;
+
+		/// `FVPHYSICS_PLAYER_HELD`: a player holds it.
+		#[doc(alias("FVPHYSICS_PLAYER_HELD"))]
+		const PLAYER_HELD = FVPHYSICS_PLAYER_HELD;
+
+		/// `FVPHYSICS_WAS_THROWN`: a player threw it.
+		#[doc(alias("FVPHYSICS_WAS_THROWN"))]
+		const WAS_THROWN = FVPHYSICS_WAS_THROWN;
+	}
 }
 
 impl<'s> Entity<'s> {

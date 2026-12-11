@@ -32,6 +32,7 @@ pub mod medigun;
 pub mod melee;
 pub mod observer;
 pub mod physics_collision;
+pub mod physics_update;
 pub mod placement;
 pub mod player;
 pub mod projectile_target;
