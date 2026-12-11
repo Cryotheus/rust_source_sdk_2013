@@ -98,6 +98,13 @@ pub type InputWrenchHitFn = unsafe extern "C" fn(
 pub type KilledFn =
 	unsafe extern "C" fn(this: *mut sys::CBaseEntity, info: *const sys::CTakeDamageInfo);
 
+/// A player's list of the buildings the game counts as theirs,
+/// `CTFPlayer::m_aObjects`, a `CUtlVector<CHandle<CBaseObject>>` that
+/// `AddObject` adds to and `RemoveObject` takes from, and that
+/// `RemoveAllObjects` walks to remove them as the player changes class or
+/// team, or leaves. TF2 neither networks nor saves it.
+pub type ObjectList = sys::CUtlVector<sys::CHandle, sys::CUtlMemory<sys::CHandle>>;
+
 /// A building's list of its screens, `m_hScreens`, a
 /// `CUtlVector<CHandle<CVGuiScreen>>` of the `vgui_screen` entities its
 /// `SpawnControlPanels` made, which `DestroyScreens` removes, as the building
@@ -282,6 +289,11 @@ pub const OBJ_SENTRYGUN: c_int = 2;
 /// `OBJ_TELEPORTER`: a teleporter entrance or exit.
 pub const OBJ_TELEPORTER: c_int = 1;
 
+/// How many bytes a player's [`ObjectList`] lies after their networked
+/// `m_flMvMLastDamageTime`, from the generated binding.
+pub const OBJECTS_AFTER_MVM_LAST_DAMAGE_TIME: usize =
+	offset_of!(sys::CTFPlayer, m_aObjects) - offset_of!(sys::CTFPlayer, m_flMvMLastDamageTime);
+
 /// `OF_ALLOW_REPEAT_PLACEMENT`: an object flag that lets the builder place
 /// another of the building from the same blueprint.
 pub const OF_ALLOW_REPEAT_PLACEMENT: c_int = 0x01;
@@ -297,6 +309,12 @@ pub const OF_MUST_BE_BUILT_ON_ATTACHMENT: c_int = 0x02;
 /// `OF_PLAYER_DESTRUCTION`: an object flag of buildings Player Destruction's
 /// rules destroy as their builder dies.
 pub const OF_PLAYER_DESTRUCTION: c_int = 0x08;
+
+/// How many bytes a player's networked `m_PlayerClass` lies before their
+/// networked `m_flMvMLastDamageTime`, from the generated binding, which
+/// checks the layout before a player's [`ObjectList`].
+pub const PLAYER_CLASS_BEFORE_MVM_LAST_DAMAGE_TIME: usize =
+	offset_of!(sys::CTFPlayer, m_flMvMLastDamageTime) - offset_of!(sys::CTFPlayer, m_PlayerClass);
 
 /// How many bytes a building's [`ScreenList`] lies before its networked
 /// `m_bWasMapPlaced`, the variable that follows it, from the generated
@@ -387,6 +405,62 @@ pub const TTYPE_ENTRANCE: c_int = 1;
 /// `TTYPE_EXIT`: the `teleporterType` key value of a teleporter exit a map
 /// places.
 pub const TTYPE_EXIT: c_int = 2;
+
+/// The handles in a player's [`ObjectList`], which lies `offset` bytes into
+/// the player, as raw entity handles. `None` if its count is negative or past
+/// the room its memory has.
+///
+/// # Safety
+///
+/// `player` points to a live `CTFPlayer` whose list lies at `offset`, read on
+/// the main thread, which alone changes it.
+pub unsafe fn objects(player: *const sys::CBaseEntity, offset: usize) -> Option<Vec<u32>> {
+	// SAFETY: The caller guarantees the list is there. Its memory holds its
+	// count of handles, each a 32-bit entity handle.
+	unsafe {
+		let list = player.byte_add(offset).cast::<ObjectList>();
+		let elements = (&raw const (*list).m_Memory.m_pMemory).read_unaligned();
+		let room = (&raw const (*list).m_Memory.m_nAllocationCount).read_unaligned();
+		let len = usize::try_from((&raw const (*list).m_Size).read_unaligned()).ok()?;
+
+		if len > usize::try_from(room).ok()? || (elements.is_null() && len > 0) {
+			return None;
+		}
+
+		Some(
+			(0..len)
+				.map(|index| elements.add(index).cast::<u32>().read_unaligned())
+				.collect(),
+		)
+	}
+}
+
+/// Takes the entry at `index` out of a player's [`ObjectList`], which lies
+/// `offset` bytes into the player, as `CTFPlayer::RemoveObject` does
+/// (`FastRemove`): the last entry takes its place, and the count drops by
+/// one. The list's memory stays as it is.
+///
+/// # Safety
+///
+/// As for [`objects`], which found the list sound, and `index` is less than
+/// its count.
+pub unsafe fn remove_object(player: *mut sys::CBaseEntity, offset: usize, index: usize) {
+	// SAFETY: As for `objects`; the caller guarantees the entry exists, so the
+	// count is at least one and the last entry is within the list's memory.
+	unsafe {
+		let list = player.byte_add(offset).cast::<ObjectList>();
+		let elements = (&raw const (*list).m_Memory.m_pMemory).read_unaligned();
+		let size = &raw mut (*list).m_Size;
+		let last = usize::try_from(size.read_unaligned()).unwrap_or(0) - 1;
+
+		if index != last {
+			let moved = elements.add(last).cast::<u32>().read_unaligned();
+			elements.add(index).cast::<u32>().write_unaligned(moved);
+		}
+
+		size.write_unaligned(size.read_unaligned() - 1);
+	}
+}
 
 /// The handles of the screens in a building's [`ScreenList`], which lies
 /// `offset` bytes into the building, as raw entity handles.

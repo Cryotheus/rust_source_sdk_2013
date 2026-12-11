@@ -183,6 +183,11 @@ pub enum BuildingError {
 	#[error(transparent)]
 	Spawn(#[from] SpawnError),
 
+	/// The player's list of buildings is not where the SDK expects it, or not
+	/// as it would be: the game DLL does not match the SDK.
+	#[error("the player's list of buildings is not where the SDK expects it")]
+	UnsupportedObjectList,
+
 	/// The building's `m_iObjectType` is not one of TF2's building types.
 	#[error("the building's type {0} is not one of TF2's")]
 	UnknownKind(c_int),
@@ -2394,6 +2399,91 @@ impl<'s> PlayerBuildings<'s> {
 		unsafe { self.call(c"RemoveAllObjects", &mut [boolean(explode)], binding::VOID) }?;
 
 		Ok(())
+	}
+
+	/// Takes `building`, one of theirs, off the list of buildings the game
+	/// counts as the player's (`CTFPlayer::m_aObjects`), as
+	/// `CTFPlayer::RemoveObject` does, while it stays theirs otherwise: its
+	/// builder is still the player, and it stands, fights and serves on as it
+	/// did. The game's own removals of a player's buildings walk that list, so
+	/// none reaches it any more: as they change class
+	/// (`CTFPlayer::ForceRespawn`, which removes them silently), or team, or
+	/// leave the server ([`Self::remove_all`]). Nor do its counts of their
+	/// buildings, such as an engineer's limit of one of each kind.
+	///
+	/// [`Building::clear_builder`] and then [`Building::set_builder`] give it
+	/// back to the player, listed again, as the `SetBuilder` input does.
+	///
+	/// Returns whether the list held it. The list is read where the generated
+	/// binding has it, past the networked `m_flMvMLastDamageTime`, once the
+	/// networked `m_PlayerClass` lies where the binding has it before that, and
+	/// only if its count is within its room and every entry is a building or
+	/// a handle of an entity since removed, which the game leaves until its
+	/// next removal. Fails with [`BuildingError::UnsupportedObjectList`]
+	/// otherwise, changing nothing, with [`BuildingError::NotBuilder`] for
+	/// another player's building, and with [`BuildingError::MarkedForDeletion`]
+	/// for a building, or player, being removed.
+	#[doc(alias("m_aObjects", "RemoveObject"))]
+	pub fn unlist(self, building: Building<'s>) -> Result<bool, BuildingError> {
+		/// More buildings than any player has.
+		const MAX_LISTED: usize = 256;
+
+		if building.entity.is_marked_for_deletion() || self.player.is_marked_for_deletion() {
+			return Err(BuildingError::MarkedForDeletion);
+		}
+
+		if building.builder()?.map(|builder| builder.handle()) != Some(self.player.handle()) {
+			return Err(BuildingError::NotBuilder);
+		}
+
+		let dll = self.server.server_game_dll()?;
+		let class = dll.entity_net_prop(self.player, c"m_PlayerClass")?.offset();
+		let anchor = dll
+			.entity_net_prop(self.player, c"m_flMvMLastDamageTime")?
+			.offset();
+
+		if anchor.checked_sub(class) != Some(raw::PLAYER_CLASS_BEFORE_MVM_LAST_DAMAGE_TIME) {
+			return Err(BuildingError::UnsupportedObjectList);
+		}
+
+		let offset = anchor + raw::OBJECTS_AFTER_MVM_LAST_DAMAGE_TIME;
+
+		// SAFETY: `new` found `CTFPlayer` in the player's datamaps; its list of
+		// buildings lies the binding's distance past `m_flMvMLastDamageTime`,
+		// whose offset the live send table gives, as checked against the
+		// networked `m_PlayerClass` before it, and is read on the main thread.
+		// The entries are checked before anything is written.
+		let handles = unsafe { raw::objects(self.player.as_ptr(), offset) }
+			.ok_or(BuildingError::UnsupportedObjectList)?;
+
+		if handles.len() > MAX_LISTED {
+			return Err(BuildingError::UnsupportedObjectList);
+		}
+
+		let tools = self.server.server_tools()?;
+		let sound = handles.iter().all(|&handle| {
+			let handle = EntityHandle::from_raw(handle);
+
+			!handle.is_valid()
+				|| tools
+					.entity_by_handle(handle)
+					.is_none_or(|entity| entity.has_data_map_class(c"CBaseObject"))
+		});
+
+		if !sound {
+			return Err(BuildingError::UnsupportedObjectList);
+		}
+
+		let wanted = building.entity.handle().to_raw();
+		let Some(index) = handles.iter().position(|&handle| handle == wanted) else {
+			return Ok(false);
+		};
+
+		// SAFETY: As for `objects`, which found the list sound; `index` is one of
+		// its entries.
+		unsafe { raw::remove_object(self.player.as_ptr(), offset, index) };
+
+		Ok(true)
 	}
 }
 
