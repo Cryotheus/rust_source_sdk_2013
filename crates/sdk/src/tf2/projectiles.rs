@@ -1067,7 +1067,12 @@ impl ArrowLaunch {
 		// sprite trail entity for a Rescue Ranger's bolt, and reads the angles
 		// only during the call. Its scorer is only ever read through a cast to
 		// a player (`GetScorer`), so a building's arrow has none, as no player
-		// fired it. `SetLauncher` stores a handle to the weapon.
+		// fired it. `SetLauncher` stores a handle to the weapon, or an empty
+		// one, and is what lets an arrow strike its own team's players: an
+		// arrow's `Spawn` never reaches `CBaseProjectile::Spawn`, so only
+		// `SetLauncher` resets the teammate collision, at once for a healing
+		// bolt (`ResetCollideWithTeammates`). Without it a healing bolt flies
+		// through the teammates it should heal.
 		unsafe {
 			vcall!(this as sys::CTFProjectile_Arrow__bindgen_vtable => CTFProjectile_Arrow_InitArrow(
 				&angles,
@@ -1078,9 +1083,9 @@ impl ArrowLaunch {
 				if player { owner.as_ptr() } else { core::ptr::null_mut() },
 			));
 
-			if let Some(launcher) = launcher {
-				vcall!(this as sys::CTFProjectile_Arrow__bindgen_vtable => CTFProjectile_Arrow_SetLauncher(launcher.as_ptr()));
-			}
+			let launcher = launcher.map_or(core::ptr::null_mut(), |launcher| launcher.as_ptr());
+
+			vcall!(this as sys::CTFProjectile_Arrow__bindgen_vtable => CTFProjectile_Arrow_SetLauncher(launcher));
 		}
 
 		let projectile = Projectile::new(server, arrow)?;
