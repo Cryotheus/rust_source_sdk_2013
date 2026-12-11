@@ -67,6 +67,7 @@ pub mod teams;
 pub mod touch;
 pub mod user_messages;
 pub mod voice;
+pub mod vote_controllers;
 pub mod voting;
 pub mod weapons;
 pub mod wearables;
