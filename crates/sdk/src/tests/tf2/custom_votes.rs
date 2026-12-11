@@ -124,6 +124,33 @@ struct RttiVtable {
 	methods: IssueVtable,
 }
 
+/// A vote that takes the place of the game's `NextLevel`.
+struct Supplanting;
+
+impl CustomVote for Supplanting {
+	fn call(&self, _: Server<'_>, _: VoteCall<'_>) -> Result<VoteText, VoteRefusal> {
+		Err(VoteRefusal::Generic)
+	}
+
+	fn label(&self) -> &'static CStr {
+		c"#Vote_NextLevel"
+	}
+
+	fn name(&self) -> &'static CStr {
+		c"NextLevel"
+	}
+
+	fn offered(&self, _: Server<'_>) -> bool {
+		true
+	}
+
+	fn pass(&self, _: Server<'_>, _: &CStr) {}
+
+	fn supplants(&self) -> bool {
+		true
+	}
+}
+
 /// A difficulty vote that offers itself as `offered` says, and notes the
 /// arguments it passed with.
 #[derive(Default)]
@@ -177,6 +204,66 @@ fn a_full_controller_takes_nothing() {
 		Err(CustomVoteError::NoRoom { needed: 1, free: 0 })
 	));
 	assert_eq!(controller.issues().len(), 1);
+}
+
+#[test]
+fn a_supplanting_vote_takes_the_games_place_and_keeps_it() {
+	let controller = controller(16);
+	let mut game = new_issue(c"NextLevel", restart_vtable(), controller.raw.as_ptr()).unwrap();
+
+	game.m_szTypeString[ISSUE_TAG_OFFSET..].fill(0);
+
+	let game = Box::leak(Box::new(game)) as *mut sys::CBaseIssue;
+	let other = controller.issues()[0];
+	let active = |index: c_int| unsafe {
+		controller
+			.raw
+			.as_ptr()
+			.cast::<u8>()
+			.add(ACTIVE_ISSUE_INDEX_OFFSET)
+			.cast::<c_int>()
+			.write(index)
+	};
+
+	controller.add(game);
+
+	// Not while a vote of the game's issue is under way.
+	let votes = install_with(
+		mock_binding(),
+		vec![Box::new(Supplanting)],
+		restart_vtable(),
+	);
+
+	active(1);
+	assert!(matches!(
+		controller.attach(),
+		Err(CustomVoteError::IssueBusy(name)) if name.as_c_str() == c"NextLevel"
+	));
+	assert_eq!(controller.issues(), [other, game]);
+
+	// The custom issue goes in its place, and the game's after the last.
+	active(-1);
+	controller.attach().unwrap();
+
+	let issues = controller.issues();
+
+	assert_eq!(issues.len(), 3);
+	assert_eq!((issues[0], issues[2]), (other, game));
+	assert_eq!(state(issues[1]), LIVE_VTABLE);
+
+	// Detached, it keeps the place, and a later load takes it back there.
+	drop(votes);
+	assert_eq!(state(issues[1]), DEAD_VTABLE);
+
+	let _votes = install_with(
+		mock_binding(),
+		vec![Box::new(Supplanting)],
+		restart_vtable(),
+	);
+
+	controller.attach().unwrap();
+	assert_eq!(controller.issues(), issues);
+	assert_eq!(state(issues[1]), LIVE_VTABLE);
 }
 
 #[test]

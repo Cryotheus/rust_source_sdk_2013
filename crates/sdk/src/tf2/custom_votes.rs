@@ -24,7 +24,9 @@
 //!   A server cannot add strings to its clients, and an unknown token shows a
 //!   blank row, which still calls the vote.
 //! - **The menu offers no choices** for custom votes, as it does for maps and
-//!   players: picking the row runs `callvote <name>` with no argument. Players
+//!   players, except by name: a vote named `ChangeLevel` or `NextLevel` that
+//!   [supplants](CustomVote::supplants) TF2's lists the map cycle's maps.
+//!   Otherwise picking the row runs `callvote <name>` with no argument. Players
 //!   can type one, such as `callvote Difficulty veteran`, and `listissues`
 //!   lists [`CustomVote::usage`].
 //! - **The poll's question and passed line** are [`VoteText`]'s, any text of
@@ -164,6 +166,25 @@ pub trait CustomVote: 'static {
 		true
 	}
 
+	/// Whether the vote takes the place of the game's own issue of its name,
+	/// rather than refusing to attach beside it. TF2's clients treat issues
+	/// by their names: the Call Vote menu lists the map cycle's maps for
+	/// `ChangeLevel` and `NextLevel`, and calls `callvote <name> <map>` with
+	/// the one picked, so a custom vote named `NextLevel` that supplants the
+	/// game's gets the list.
+	///
+	/// The vote's issue goes where the game's was, ahead of it, and the
+	/// game's moves after the last, still the controller's: menus show the
+	/// custom vote, and `callvote` reaches it, while the game's issue of the
+	/// name is shadowed. Detached, the custom issue keeps the place, hidden
+	/// and refusing calls, until the level ends, so the game's vote of that
+	/// name stays out of reach until then. Attaching fails with
+	/// [`CustomVoteError::IssueBusy`] while a vote of the game's issue is
+	/// under way.
+	fn supplants(&self) -> bool {
+		false
+	}
+
 	/// What `listissues` prints after `callvote` and the vote's name, such as
 	/// `[normal|veteran]`, or nothing.
 	fn usage(&self) -> &'static CStr {
@@ -212,6 +233,12 @@ pub enum CustomVoteError {
 	/// TF2's `CRestartGameIssue` has no unique primary vtable.
 	#[error("TF2's restart vote has no unique primary vtable")]
 	NoBaseIssue,
+
+	/// A vote of the game's issue that a vote
+	/// [supplants](CustomVote::supplants) is under way, so the issue cannot
+	/// move yet. Try again after it.
+	#[error("a vote of the game's issue named {0:?} is under way")]
+	IssueBusy(CString),
 
 	/// The level has no global vote controller, as before its entities are
 	/// made.
@@ -430,6 +457,10 @@ enum Step {
 
 	/// Adds an issue for the vote.
 	New(usize),
+
+	/// Puts an issue for the vote where the game's issue of its name is, at
+	/// this index of the list, and moves the game's after the last.
+	Supplant(usize, usize),
 }
 
 /// The tables of custom issues, which are leaked: the game may hold issues
@@ -699,12 +730,33 @@ unsafe fn attach_to(
 
 	let needed = plan
 		.iter()
-		.filter(|step| matches!(step, Step::New(_)))
+		.filter(|step| matches!(step, Step::New(_) | Step::Supplant(..)))
 		.count();
 	let free = capacity - size;
 
 	if needed > free {
 		return Err(CustomVoteError::NoRoom { needed, free });
+	}
+
+	// SAFETY: As above. The field is a networked `int`, at the offset the
+	// controller's server class gives it.
+	let active = unsafe {
+		controller
+			.cast::<u8>()
+			.add(ACTIVE_ISSUE_INDEX_OFFSET)
+			.cast::<c_int>()
+			.read()
+	};
+
+	for step in &plan {
+		if let &Step::Supplant(vote, at) = step
+			&& usize::try_from(active).is_ok_and(|active| active == at)
+		{
+			let name = with_registry(|registry| registry.votes[vote].name().to_owned())
+				.unwrap_or_default();
+
+			return Err(CustomVoteError::IssueBusy(name));
+		}
 	}
 
 	let live = TaggedVtable::issue_vtable(tables.live);
@@ -732,6 +784,23 @@ unsafe fn attach_to(
 					// SAFETY: There is room for the issue after the list's
 					// last, as checked above.
 					unsafe { memory.add(size).write(raw.as_ptr()) };
+					size += 1;
+					registry.issues.push(Issue::new(raw, vote, true));
+				}
+
+				Step::Supplant(vote, at) => {
+					let issue = new_issue(registry.votes[vote].name(), live, controller)
+						.expect("names were checked as installed");
+					let raw = NonNull::from(Box::leak(Box::new(issue)));
+
+					// SAFETY: `at` is below the list's size, and there is room
+					// after its last, as checked above. No vote of the issue
+					// moved is under way, so the controller holds no index of it.
+					unsafe {
+						memory.add(size).write(memory.add(at).read());
+						memory.add(at).write(raw.as_ptr());
+					}
+
 					size += 1;
 					registry.issues.push(Issue::new(raw, vote, true));
 				}
@@ -1195,16 +1264,28 @@ fn plan(
 			continue;
 		}
 
-		let named = issues
-			.iter()
-			.copied()
-			.filter_map(NonNull::new)
-			.find(|&issue| {
-				// SAFETY: The controller's issues are live.
-				unsafe { type_string(issue) }.is_some_and(|name| names_match(&name, vote.name()))
-			});
+		let named = || {
+			issues
+				.iter()
+				.copied()
+				.enumerate()
+				.filter_map(|(at, issue)| Some((at, NonNull::new(issue)?)))
+				.filter(|&(_, issue)| {
+					// SAFETY: The controller's issues are live.
+					unsafe { type_string(issue) }
+						.is_some_and(|name| names_match(&name, vote.name()))
+				})
+		};
 
-		let Some(issue) = named else {
+		// A custom issue of the name, which an earlier load left, comes before
+		// the game's that a vote supplants.
+		//
+		// SAFETY: As above.
+		let named = named()
+			.find(|&(_, issue)| unsafe { is_tagged(issue.as_ptr()) })
+			.or_else(|| named().next());
+
+		let Some((at, issue)) = named else {
 			plan.push(Step::New(index));
 			continue;
 		};
@@ -1223,6 +1304,7 @@ fn plan(
 		match state {
 			Some((vtable, _)) if vtable == tables.live => plan.push(Step::Keep(issue)),
 			Some((_, DEAD_VTABLE)) => plan.push(Step::Revive(index, issue)),
+			None if vote.supplants() => plan.push(Step::Supplant(index, at)),
 			_ => return Err(CustomVoteError::NameTaken(vote.name().to_owned())),
 		}
 	}
