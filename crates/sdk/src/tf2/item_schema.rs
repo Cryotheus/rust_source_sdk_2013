@@ -525,6 +525,38 @@ impl<'s> ItemDefinition<'s> {
 		model(item.find_key(c"model_player").and_then(KeyValues::string)).map(Cow::Borrowed)
 	}
 
+	/// Reads the models the definition's items carry beside their own (see
+	/// [`ItemSchema::attached_models`]), or `None` if its key values are not its
+	/// own.
+	///
+	/// # Safety
+	///
+	/// The schema keeps the definition, with its key values, through the
+	/// callback.
+	unsafe fn read_attached_models(self, index: u16, festivized: bool) -> Option<Vec<&'s CStr>> {
+		// SAFETY: The caller vouches for the definition.
+		let item = unsafe { self.key_values(index) }?;
+		let Some(visuals) = item.find_key(c"visuals") else {
+			return Some(Vec::new());
+		};
+
+		let lists: &[&CStr] = if festivized {
+			&[c"attached_models", c"attached_models_festive"]
+		} else {
+			&[c"attached_models"]
+		};
+
+		let models = lists
+			.iter()
+			.filter_map(|list| visuals.find_key(list))
+			.flat_map(KeyValues::sub_keys)
+			.filter_map(|attached| attached.find_key(c"model").and_then(KeyValues::string))
+			.filter(|model| !model.is_empty())
+			.collect();
+
+		Some(models)
+	}
+
 	/// The untranslated type token of the definition (`item_type_name`), such
 	/// as `#TF_Wearable_TournamentMedal`. This describes the item category;
 	/// it is neither the definition's name nor a localized English string.
@@ -957,6 +989,58 @@ impl<'s> ItemSchema<'s> {
 		index: ItemDefinitionIndex,
 		class: PlayerClass,
 	) -> Result<Option<Cow<'s, CStr>>, ItemSchemaError> {
+		let schema = Self::with_checked_models(server)?;
+
+		let Some(definition) = schema.find(index.get())? else {
+			return Ok(None);
+		};
+
+		// SAFETY: The definition is the schema's, live through the callback, and
+		// reading its models was checked.
+		Ok(unsafe { definition.read_player_model(index.get(), class) })
+	}
+
+	/// The models items of the definition `index` carry beside their own model,
+	/// as the game's clients attach them to the item (its visuals'
+	/// `attached_models`), such as the lights of the Festive Minigun 2011 or the
+	/// screen of the Rescue Ranger. With `festivized`, for an item a Festivizer
+	/// was applied to (the attribute `is_festivized`), the definition's
+	/// `attached_models_festive` follow. The list is empty for a definition that
+	/// attaches none, and `None` for an index no definition has.
+	///
+	/// Only the visuals of every team (`visuals`) are read, not those of one
+	/// team (`visuals_red`, `visuals_blu`). Each model is shown both on the
+	/// item's world model and its view model, as none of the shipped schema's
+	/// entries limits it (`model_display_flags`).
+	///
+	/// It reads the definition's key values as [`Self::player_model`] does, and
+	/// fails as it does.
+	#[doc(alias(
+		"attached_models_festive",
+		"GetAttachedModelData",
+		"UpdateAttachmentModels"
+	))]
+	pub fn attached_models(
+		server: Server<'s>,
+		index: ItemDefinitionIndex,
+		festivized: bool,
+	) -> Result<Option<Vec<&'s CStr>>, ItemSchemaError> {
+		let schema = Self::with_checked_models(server)?;
+
+		let Some(definition) = schema.find(index.get())? else {
+			return Ok(None);
+		};
+
+		// SAFETY: The definition is the schema's, live through the callback, and
+		// reading its key values was checked.
+		Ok(unsafe { definition.read_attached_models(index.get(), festivized) })
+	}
+
+	/// The schema, once reading the [checked definitions'](CHECKED_MODELS)
+	/// models found them as the shipped schema has them, which vouches for
+	/// reading the definitions' key values. Fails with
+	/// [`ItemSchemaError::UnsupportedLayout`] otherwise.
+	fn with_checked_models(server: Server<'s>) -> Result<Self, ItemSchemaError> {
 		let schema = Self::unchecked(server)?;
 
 		let checked = match MODELS.get() {
@@ -973,17 +1057,11 @@ impl<'s> ItemSchema<'s> {
 			},
 		};
 
-		if !checked {
-			return Err(ItemSchemaError::UnsupportedLayout);
+		if checked {
+			Ok(schema)
+		} else {
+			Err(ItemSchemaError::UnsupportedLayout)
 		}
-
-		let Some(definition) = schema.find(index.get())? else {
-			return Ok(None);
-		};
-
-		// SAFETY: The definition is the schema's, live through the callback, and
-		// reading its models was checked.
-		Ok(unsafe { definition.read_player_model(index.get(), class) })
 	}
 
 	/// What reading the models of the definitions [`Self::player_model`]
