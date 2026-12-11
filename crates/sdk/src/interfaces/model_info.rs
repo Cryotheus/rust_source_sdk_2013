@@ -1,8 +1,13 @@
 //! `IVModelInfo`, the server's registry of precached models.
 
+#[cfg(test)]
+#[path = "../tests/interfaces/model_info.rs"]
+mod tests;
+
 use sdk_raw::util::cstr::copy_cstr;
 use sdk_raw::vcall;
 use std::ffi::{CStr, CString, c_int};
+use std::mem::offset_of;
 
 /// The name in the studio header of the model the engine loads in place of
 /// one whose file it cannot find.
@@ -54,6 +59,50 @@ impl<'s> ModelInfo<'s> {
 
 		// SAFETY: As for `model_index`, and the model is live.
 		unsafe { copy_cstr(vcall!(self.as_ptr() => IVModelInfo_GetModelName(model))) }
+	}
+
+	/// The number, from 1, of the attachment named `name` among the model's own
+	/// (`numlocalattachments` of its studio header), as the game numbers them
+	/// for `LookupAttachment` and [`ParticleAttachment::Point`], or `None` if no
+	/// model has the index, it is not a studio model, or it has no attachment of
+	/// the name. Names are compared without regard to case, as the game does.
+	///
+	/// Unlike [`lookup_attachment`](crate::tf2::animating::lookup_attachment),
+	/// it needs no entity with the model, so it tells what a model clients are
+	/// sent in place of the server's has. The attachments of models the model
+	/// includes are not read.
+	///
+	/// [`ParticleAttachment::Point`]: crate::interfaces::temp_entities::ParticleAttachment::Point
+	#[doc(alias("GetStudiomodel", "Studio_FindAttachment", "numlocalattachments"))]
+	pub fn studio_attachment(self, index: c_int, name: &CStr) -> Option<u8> {
+		// SAFETY: As for `model_index`.
+		let model = unsafe { vcall!(self.as_ptr() => IVModelInfo_GetModel(index)) };
+
+		if model.is_null() {
+			return None;
+		}
+
+		// SAFETY: As for `studio_name`.
+		let studio = unsafe { vcall!(self.as_ptr() => IVModelInfo_GetStudiomodel(model)) };
+
+		if studio.is_null() {
+			return None;
+		}
+
+		// SAFETY: As above. The header's length is read in place without forming
+		// a reference to the header.
+		let length = usize::try_from(unsafe { (&raw const (*studio).length).read() }).ok()?;
+
+		if length < size_of::<sys::studiohdr_t>() {
+			return None;
+		}
+
+		// SAFETY: The engine loads a studio model's file whole, as one block of
+		// the length its header gives, which stays loaded while an entity uses the
+		// model, and is only read here, before anything else runs.
+		let file = unsafe { std::slice::from_raw_parts(studio.cast::<u8>(), length) };
+
+		find_attachment(file, name)
 	}
 
 	/// The name a model's studio header gives, such as
@@ -120,4 +169,46 @@ impl<'s> ModelInfo<'s> {
 			sys::vcollide_t::solidCount_raw(collide)
 		}))
 	}
+}
+
+/// The number, from 1, of the attachment named `name` among the own
+/// attachments of the studio model whose whole file, header first, is `file`,
+/// as [`ModelInfo::studio_attachment`] gives it. `None` also for counts,
+/// offsets or names that lie outside the file.
+fn find_attachment(file: &[u8], name: &CStr) -> Option<u8> {
+	let count = usize::try_from(read_int(
+		file,
+		offset_of!(sys::studiohdr_t, numlocalattachments),
+	)?)
+	.ok()?;
+	let start = usize::try_from(read_int(
+		file,
+		offset_of!(sys::studiohdr_t, localattachmentindex),
+	)?)
+	.ok()?;
+	let size = size_of::<sys::mstudioattachment_t>();
+
+	for number in 0..count {
+		let at = start.checked_add(number.checked_mul(size)?)?;
+		let relative = isize::try_from(read_int(
+			file,
+			at + offset_of!(sys::mstudioattachment_t, sznameindex),
+		)?)
+		.ok()?;
+		let text = file.get(at.checked_add_signed(relative)?..)?;
+		let found = CStr::from_bytes_until_nul(text).ok()?;
+
+		if found.to_bytes().eq_ignore_ascii_case(name.to_bytes()) {
+			return u8::try_from(number + 1).ok();
+		}
+	}
+
+	None
+}
+
+/// The little-endian `int` at byte `at` of `file`, if it lies within it.
+fn read_int(file: &[u8], at: usize) -> Option<c_int> {
+	let bytes = file.get(at..at.checked_add(4)?)?;
+
+	Some(c_int::from_le_bytes(bytes.try_into().ok()?))
 }
