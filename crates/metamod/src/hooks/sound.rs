@@ -1,5 +1,5 @@
 //! A hook on the sounds the server emits, which can block each one before the
-//! engine sends it to clients.
+//! engine sends it to clients, or have it sent at another volume.
 //!
 //! The hook patches the overload of `IEngineSound::EmitSound` that takes a
 //! sound level, on the engine's sound interface. The game emits its sound
@@ -59,6 +59,7 @@ use crate::hook::{
 
 use crate::recipients::Recipients;
 use source_sdk_2013::entities::movement::PhysicsCallbackScope;
+use source_sdk_2013::interfaces::engine_sound::Volume;
 use source_sdk_2013::interfaces::{EngineSound, ValveEngine};
 use source_sdk_2013::math::Vector;
 use source_sdk_2013::raw::interfaces::engine_sound::{EMIT_SOUND_SLOT, EmitSoundFn as EmitSound};
@@ -71,16 +72,17 @@ use std::cell::Cell;
 use std::ffi::{CStr, c_int};
 use std::ptr::NonNull;
 
-/// Decides whether a sound the server emits is sent. A panic is contained by
-/// the hook dispatcher, and lets the sound through.
+/// Decides whether a sound the server emits is sent, and at what volume. A
+/// panic is contained by the hook dispatcher, and lets the sound through.
 pub type EmitSoundFn = for<'s> fn(Server<'s>, &EmittedSound<'_>) -> EmitSoundAction;
 
 /// The recipient filter of a sound the server is emitting, which lists the
 /// clients the engine sends it to. Valid only for the call.
 pub type SoundRecipients<'a> = Recipients<'a>;
 
-/// Decides whether an ambient sound the server emits is played. A panic is
-/// contained by the hook dispatcher, and lets the sound through.
+/// Decides whether an ambient sound the server emits is played, and at what
+/// volume. A panic is contained by the hook dispatcher, and lets the sound
+/// through.
 pub type EmitAmbientSoundFn = for<'s> fn(Server<'s>, &EmittedAmbientSound<'_>) -> EmitSoundAction;
 
 /// `IEngineSound::EmitSound`, the overload that takes a sound level.
@@ -95,7 +97,7 @@ static ROUTE: SoundRoute = SoundRoute::new();
 static AMBIENT_ROUTE: AmbientRoute = AmbientRoute::new();
 
 /// What to do with a sound the server emits.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub enum EmitSoundAction {
 	/// Send it.
 	#[default]
@@ -103,6 +105,12 @@ pub enum EmitSoundAction {
 
 	/// Do not send it to any client.
 	Block,
+
+	/// Send it at this volume instead of its own: the hook calls the engine's
+	/// own function with the sound at that volume, and supersedes the call.
+	/// Other plugins' hooks see the call superseded, and none sees the sound
+	/// at its new volume.
+	Volume(Volume),
 }
 
 /// A sound the server is emitting, as an [`EmitSoundFn`] sees it, with the
@@ -187,6 +195,8 @@ struct RoutedAmbientSounds {
 	binding: ServerBinding,
 	callback: EmitAmbientSoundFn,
 	hook: HookId,
+	/// `EmitAmbientSound` as the engine has it, without any hook.
+	original: EmitAmbientSound,
 }
 
 struct AmbientRoute {
@@ -244,6 +254,28 @@ impl Handler<EmitAmbientSound> for AmbientRoute {
 		match (routed.callback)(server, &sound) {
 			EmitSoundAction::Continue => HookAction::Ignore,
 			EmitSoundAction::Block => HookAction::Supersede(()),
+
+			EmitSoundAction::Volume(volume) => {
+				let (entity, origin, sample, _volume, level, flags, pitch, delay) = call.args();
+
+				// SAFETY: The engine's own function, on the engine the call is
+				// on, with the call's arguments, which outlive it, but the volume.
+				unsafe {
+					(routed.original)(
+						call.this(),
+						entity,
+						origin,
+						sample,
+						volume.get(),
+						level,
+						flags,
+						pitch,
+						delay,
+					);
+				}
+
+				HookAction::Supersede(())
+			}
 		}
 	}
 }
@@ -257,6 +289,8 @@ struct RoutedSounds {
 	binding: ServerBinding,
 	callback: EmitSoundFn,
 	hook: HookId,
+	/// `EmitSound` as the engine has it, without any hook.
+	original: EmitSound,
 }
 
 struct SoundRoute {
@@ -342,6 +376,51 @@ impl Handler<EmitSound> for SoundRoute {
 		match (routed.callback)(server, &sound) {
 			EmitSoundAction::Continue => HookAction::Ignore,
 			EmitSoundAction::Block => HookAction::Supersede(()),
+
+			EmitSoundAction::Volume(volume) => {
+				let (
+					filter,
+					entity,
+					channel,
+					sample,
+					_volume,
+					level,
+					flags,
+					pitch,
+					special_dsp,
+					origin,
+					direction,
+					origins,
+					update_positions,
+					sound_time,
+					speaker,
+				) = call.args();
+
+				// SAFETY: The engine's own function, on the interface the call is
+				// on, with the call's arguments, which outlive it, but the volume.
+				unsafe {
+					(routed.original)(
+						call.this(),
+						filter,
+						entity,
+						channel,
+						sample,
+						volume.get(),
+						level,
+						flags,
+						pitch,
+						special_dsp,
+						origin,
+						direction,
+						origins,
+						update_positions,
+						sound_time,
+						speaker,
+					);
+				}
+
+				HookAction::Supersede(())
+			}
 		}
 	}
 }
@@ -352,7 +431,8 @@ unsafe impl Sync for SoundRoute {}
 
 impl MetamodApi<'_> {
 	/// Runs `callback` before each sound the server emits through
-	/// `engine_sound`, which decides whether the sound is sent; see the
+	/// `engine_sound`, which decides whether the sound is sent, and at what
+	/// volume; see the
 	/// [module documentation](crate::hooks::sound).
 	///
 	/// This hooks `IEngineSound::EmitSound`, the overload that takes a sound
@@ -392,6 +472,10 @@ impl MetamodApi<'_> {
 			return Err(HookError::AlreadyInstalled);
 		}
 
+		// SAFETY: As the caller promises.
+		let original =
+			unsafe { self.original_function(EMIT_SOUND, HookTarget::instance(engine_sound)) }?;
+
 		// SAFETY: As the caller promises; a `MetamodApi` only exists on the main
 		// thread.
 		let hook = unsafe {
@@ -407,12 +491,14 @@ impl MetamodApi<'_> {
 			binding,
 			callback,
 			hook,
+			original,
 		}));
 		Ok(())
 	}
 
 	/// Runs `callback` before each ambient sound the server emits through
-	/// `engine`, which decides whether the sound is played; see the
+	/// `engine`, which decides whether the sound is played, and at what volume;
+	/// see the
 	/// [module documentation](crate::hooks::sound).
 	///
 	/// This hooks `IVEngineServer::EmitAmbientSound`, the call `ambient_generic`
@@ -452,6 +538,10 @@ impl MetamodApi<'_> {
 			return Err(HookError::AlreadyInstalled);
 		}
 
+		// SAFETY: As the caller promises.
+		let original =
+			unsafe { self.original_function(EMIT_AMBIENT_SOUND, HookTarget::instance(engine)) }?;
+
 		// SAFETY: As the caller promises; a `MetamodApi` only exists on the main
 		// thread.
 		let hook = unsafe {
@@ -467,6 +557,7 @@ impl MetamodApi<'_> {
 			binding,
 			callback,
 			hook,
+			original,
 		}));
 		Ok(())
 	}

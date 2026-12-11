@@ -14,6 +14,9 @@ use std::ptr;
 thread_local! {
 	/// What happened during the emissions since the last [`emit`], in order.
 	static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+
+	/// The volumes the engine emitted at, in order, until taken.
+	static VOLUMES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// An engine sound interface of a C++ class, as far as hooks know it.
@@ -268,7 +271,7 @@ unsafe extern "C" fn engine_emit(
 	_entity: c_int,
 	_channel: c_int,
 	sample: *const c_char,
-	_volume: f32,
+	volume: f32,
 	_level: sys::soundlevel_t,
 	_flags: c_int,
 	_pitch: c_int,
@@ -287,6 +290,7 @@ unsafe extern "C" fn engine_emit(
 		.to_owned();
 
 	SEEN.with_borrow_mut(|seen| seen.push(Seen::Emitted(sample)));
+	VOLUMES.with_borrow_mut(|volumes| volumes.push(volume));
 }
 
 /// The mock filter's `GetRecipientCount`.
@@ -478,7 +482,7 @@ unsafe extern "C" fn engine_emit_ambient(
 	_entity: c_int,
 	_origin: *const sys::Vector,
 	sample: *const c_char,
-	_volume: f32,
+	volume: f32,
 	_level: sys::soundlevel_t,
 	_flags: c_int,
 	_pitch: c_int,
@@ -491,4 +495,113 @@ unsafe extern "C" fn engine_emit_ambient(
 		.to_owned();
 
 	SEEN.with_borrow_mut(|seen| seen.push(Seen::Emitted(sample)));
+	VOLUMES.with_borrow_mut(|volumes| volumes.push(volume));
+}
+
+#[test]
+fn a_new_volume_reaches_the_engine_in_place_of_the_sound() {
+	on_both(|harness| {
+		let api = harness.api();
+		let mut engine = Engine::new();
+		let mut filter = Filter::new(vec![2], false);
+
+		// SAFETY: The mock interface has `EmitSound` at the slot, and is leaked
+		// with its vtable.
+		unsafe { api.install_emit_sound(engine.ptr(), tf2_binding(no_interfaces), quiet_sentries) }
+			.unwrap();
+
+		VOLUMES.take();
+
+		// The engine emits the sentry's shot once, at a quarter of its volume,
+		// and the other sound at its own.
+		assert_eq!(
+			emit(
+				harness,
+				&mut engine,
+				&mut filter,
+				c")weapons/sentry_shoot.wav",
+				None
+			),
+			[Seen::Emitted(")weapons/sentry_shoot.wav".to_owned())]
+		);
+		assert_eq!(
+			emit(
+				harness,
+				&mut engine,
+				&mut filter,
+				c"weapons/shotgun_shoot.wav",
+				None
+			),
+			[Seen::Emitted("weapons/shotgun_shoot.wav".to_owned())]
+		);
+		assert_eq!(VOLUMES.take(), [0.25, 1.0]);
+	});
+}
+
+#[test]
+fn a_new_volume_reaches_the_engine_in_place_of_the_ambient_sound() {
+	on_both(|harness| {
+		let api = harness.api();
+		let mut engine = AmbientEngine::new();
+
+		// SAFETY: The mock interface has `EmitAmbientSound` at the slot, and is
+		// leaked with its vtable.
+		unsafe {
+			api.install_emit_ambient_sound(
+				engine.ptr(),
+				tf2_binding(no_interfaces),
+				quiet_ambient_hums,
+			)
+		}
+		.unwrap();
+
+		let origin = sys::Vector {
+			x: 0.0,
+			y: 0.0,
+			z: 0.0,
+		};
+
+		SEEN.take();
+		VOLUMES.take();
+
+		for sample in [c"ambient/machines/hum.wav", c"ambient/alarm.wav"] {
+			harness.call::<EmitAmbientSound>(
+				engine.ptr().as_ptr(),
+				EMIT_AMBIENT_SOUND_SLOT,
+				(12, &origin, sample.as_ptr(), 0.5, 75, 0, 100, 0.0),
+			);
+		}
+
+		assert_eq!(
+			SEEN.take(),
+			[
+				Seen::Emitted("ambient/machines/hum.wav".to_owned()),
+				Seen::Emitted("ambient/alarm.wav".to_owned())
+			]
+		);
+		assert_eq!(VOLUMES.take(), [0.125, 0.5]);
+	});
+}
+
+/// The callback, which has sentries' sounds sent at a quarter of the volume
+/// they are emitted at.
+fn quiet_sentries(_server: Server<'_>, sound: &EmittedSound<'_>) -> EmitSoundAction {
+	match sound
+		.sample
+		.to_bytes()
+		.windows(7)
+		.any(|window| window == b"sentry_")
+	{
+		true => EmitSoundAction::Volume(Volume::new(sound.volume / 4.0).unwrap()),
+		false => EmitSoundAction::Continue,
+	}
+}
+
+/// The callback, which has hums played at a quarter of the volume they are
+/// emitted at.
+fn quiet_ambient_hums(_server: Server<'_>, sound: &EmittedAmbientSound<'_>) -> EmitSoundAction {
+	match sound.sample.to_bytes().ends_with(b"hum.wav") {
+		true => EmitSoundAction::Volume(Volume::new(sound.volume / 4.0).unwrap()),
+		false => EmitSoundAction::Continue,
+	}
 }
