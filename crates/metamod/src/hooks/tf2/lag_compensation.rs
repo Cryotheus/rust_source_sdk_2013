@@ -26,6 +26,7 @@ use crate::hook::{
 };
 
 use source_sdk_2013::entities::Entity;
+use source_sdk_2013::math::QAngle;
 use source_sdk_2013::net::Flow;
 
 use source_sdk_2013::raw::tf2::lag_compensation::{
@@ -59,15 +60,18 @@ static ROUTE: LagCompensationRoute = LagCompensationRoute {
 
 /// What the game's lag compensation does, as the callback of
 /// [`MetamodApi::hook_lag_compensation`] is told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LagCompensation<'s> {
 	/// It moved the other players back to where `player` saw them, at
 	/// `target_tick`, as
 	/// [`target_tick`](source_sdk_2013::raw::tf2::lag_compensation::target_tick)
-	/// works it out, and will run their attack.
+	/// works it out, and will run their attack, looking along `view_angles`,
+	/// their command's (`viewangles`), as the game culls the players it moves
+	/// by them.
 	Started {
 		player: Entity<'s>,
 		target_tick: c_int,
+		view_angles: QAngle,
 	},
 
 	/// It is about to move the other players forward again, done with
@@ -178,7 +182,7 @@ impl Handler<StartLagCompensation> for LagCompensationRoute {
 
 		// SAFETY: The game passes the command it runs, which it keeps live and
 		// unchanged through the call.
-		let command_tick = unsafe { (*command).tick_count };
+		let (command_tick, view_angles) = unsafe { ((*command).tick_count, (*command).viewangles) };
 
 		let Some(target_tick) = target(server, entity, command_tick) else {
 			return HookAction::Ignore;
@@ -190,6 +194,7 @@ impl Handler<StartLagCompensation> for LagCompensationRoute {
 			LagCompensation::Started {
 				player: entity,
 				target_tick,
+				view_angles: view_angles.into(),
 			},
 		);
 		HookAction::Ignore
