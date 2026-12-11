@@ -26,6 +26,7 @@ pub mod give_item;
 pub mod grenade;
 pub mod gunfire;
 pub mod input;
+pub mod lag_compensation;
 pub mod loadout;
 pub mod max_health;
 pub mod medigun;

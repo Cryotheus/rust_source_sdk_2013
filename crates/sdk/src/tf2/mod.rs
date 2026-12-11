@@ -14,6 +14,7 @@ pub mod animating;
 pub mod animation_layers;
 pub mod attributes;
 pub mod blocked;
+pub mod bone_cache;
 pub mod bosses;
 pub mod bots;
 pub mod buildings;
