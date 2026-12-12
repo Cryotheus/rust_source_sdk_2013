@@ -18,6 +18,7 @@ pub mod damage_effect;
 pub mod death;
 pub mod detonation;
 pub mod dispenser;
+pub mod dispenser_healing;
 pub mod dispenser_state;
 pub mod dispenser_tuning;
 pub mod duel;

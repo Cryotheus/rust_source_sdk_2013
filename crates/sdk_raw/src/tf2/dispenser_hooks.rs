@@ -1,8 +1,8 @@
 //! ABI of `CObjectDispenser::DispenseAmmo`, which gives a player primary
 //! and secondary ammunition, then calls `DispenseMetal`. Hooking only the
 //! latter cannot replace or charge for the ammunition supplied first. Also
-//! the ABI of the inherited disable-state updater, and of the heal rate and
-//! radius getters.
+//! the ABI of the inherited disable-state updater, of the heal rate and
+//! radius getters, and of `StartHealing`.
 
 use crate::vtable_slot;
 use std::mem::offset_of;
@@ -26,6 +26,16 @@ pub type DispenseAmmoFn =
 /// `DispenseThink` sizes it again whenever it changes.
 #[doc(alias("GetHealRate", "GetDispenserRadius"))]
 pub type DispenserFloatFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity) -> f32;
+
+/// `void CObjectDispenser::StartHealing(CBaseEntity *)`, with the dispenser
+/// as its receiver. It adds the entity to the dispenser's healing targets,
+/// which clients draw its beams and play its healing sound for, and has a
+/// player healed by it (`CTFPlayerShared::Heal`). `StartTouch` and
+/// `DispenseThink` call it for each entity in reach it could heal that it is
+/// not healing yet; supplying ammunition does not depend on it.
+#[doc(alias("StartHealing"))]
+pub type StartHealingFn =
+	unsafe extern "C" fn(this: *mut sys::CBaseEntity, other: *mut sys::CBaseEntity);
 
 /// `void CBaseObject::UpdateDisabledState()`, inherited by a stock
 /// CObjectDispenser. Native sapper/plasma and Show/Enable transitions call it
@@ -51,6 +61,12 @@ const _: fn(
 	&sys::CObjectDispenser__bindgen_vtable,
 ) -> unsafe extern "C" fn(*mut sys::CObjectDispenser) -> f32 =
 	|vtable| vtable.CObjectDispenser_GetDispenserRadius;
+
+// Keep the healing starter's signature tied to the generated declaration.
+const _: fn(
+	&sys::CObjectDispenser__bindgen_vtable,
+) -> unsafe extern "C" fn(*mut sys::CObjectDispenser, *mut sys::CBaseEntity) =
+	|vtable| vtable.CObjectDispenser_StartHealing;
 
 // Keep the no-argument, no-result signature tied to the generated declaration.
 const _: fn(
@@ -81,6 +97,14 @@ pub const GET_DISPENSER_RADIUS_SLOT: usize = vtable_slot!(
 pub const GET_HEAL_RATE_SLOT: usize = vtable_slot!(
 	sys::CObjectDispenser__bindgen_vtable,
 	CObjectDispenser_GetHealRate
+);
+
+/// The slot of `CObjectDispenser::StartHealing` in a dispenser's primary
+/// vtable, derived from the generated ABI.
+#[doc(alias("StartHealing"))]
+pub const START_HEALING_SLOT: usize = vtable_slot!(
+	sys::CObjectDispenser__bindgen_vtable,
+	CObjectDispenser_StartHealing
 );
 
 /// The generated stock-dispenser slot of the inherited disable-state updater.
