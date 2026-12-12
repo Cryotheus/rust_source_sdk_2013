@@ -499,6 +499,15 @@ fn refused_wrench_hits_skip_the_buildings_function() {
 
 			assert_eq!(hit(harness, &mut building), (false, vec!["on wrench hit"]));
 		}
+
+		// Skipped as worked elsewhere, it counts as having worked.
+		ACTION.set(WrenchHitAction::Worked);
+
+		for vtable in classes {
+			let mut building = Building::of_class(vtable);
+
+			assert_eq!(hit(harness, &mut building), (true, vec!["on wrench hit"]));
+		}
 	});
 }
 
