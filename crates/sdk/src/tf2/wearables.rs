@@ -7,7 +7,9 @@
 //! does, then equips it through the player's own `EquipWearable`, the path the
 //! game takes for loadout items. Like a loadout item, it gets the player's
 //! class model and team skin, and hides the bodygroups it covers. Players,
-//! TFBots and puppet bots are handled alike.
+//! TFBots and puppet bots are handled alike. [`PlayerWearables::give_hidden`]
+//! gives any item, even a weapon, as a hidden wearable, which only lists it
+//! among the items the player carries, as the inspect panel shows them.
 //!
 //! # Persistence
 //!
@@ -101,10 +103,13 @@
 mod tests;
 
 use crate::datatables::{NetProp, NetPropError, NetValue, PropKind};
+use crate::entities::fields::FieldError;
+use crate::entities::render::Effects;
 use crate::entities::{Entity, EntityHandle};
 use crate::interfaces::ServerTools;
 use crate::interfaces::network_string_tables::DYNAMIC_MODELS;
 use crate::math::Vector;
+use crate::tf2::item_schema::{ItemLevel, ItemQuality};
 use crate::tf2::weapons::{self, ItemDefinitionIndex, ItemGenerationError};
 use crate::{Game, InterfaceError, Server};
 use sdk_raw::edicts::MAX_EDICT_BITS;
@@ -154,6 +159,9 @@ const MAX_PARENT_DEPTH: usize = 8;
 /// call removes one entry, the wearable or the first null entry it meets from
 /// the end of the list, so it reaches the wearable within the list's length.
 const MAX_REMOVE_ATTEMPTS: usize = 32;
+
+/// The entity class [`PlayerWearables::give_hidden`] creates its items as.
+const WEARABLE_CLASS_NAME: &CStr = c"tf_wearable";
 
 /// An entity handle as `SendProxy_EHandleToInt` networks it: the entry index
 /// in the low 11 bits, and the low 10 bits of the serial number above them.
@@ -425,6 +433,82 @@ impl<'s> PlayerWearables<'s> {
 			let _ = unsafe { self.remove(wearable) };
 
 			return Err(WearableError::MissingModel);
+		}
+
+		Ok(wearable)
+	}
+
+	/// Gives the player the economy item `definition`, with `quality`, as a
+	/// hidden plain `tf_wearable`, whatever the item's own class, so that it
+	/// shows where TF2 lists the items a player carries while nothing of it is
+	/// drawn and none of its own class's code runs.
+	///
+	/// TF2's clients list every weapon and wearable of a player in the inspect
+	/// panel and in a spectator's item panel, whatever its loadout position
+	/// (`C_TFPlayer::GetInspectItem`), and show it by its definition, so even a
+	/// weapon, such as the Engineer's Construction PDA, shows as itself there.
+	/// The wearable carries [`Effects::NO_DRAW`], as TF2's broken Razorback
+	/// does, which keeps clients from drawing the item's model on the player,
+	/// perhaps a weapon's in their hand. TF2 sends its wearables to clients
+	/// whatever their effects (`CTFWearable::ShouldTransmit`), so clients still
+	/// know of it.
+	///
+	/// The item applies its attributes and hides the bodygroups its visuals name,
+	/// as any wearable does, so give items whose attributes and visuals do not
+	/// matter. Clients find an item in a loadout position only if its definition
+	/// puts it there for the player's class, which for an item of another class
+	/// is none. Unlike [`Self::give`], an item the player's class has no model
+	/// for is not refused, since nothing of it is drawn.
+	///
+	/// Fails as [`Self::give`] does, and with [`WearableError::NotWearable`] if
+	/// the game did not create the item as a wearable, which is deleted.
+	///
+	/// # Safety
+	///
+	/// As for [`Self::give`].
+	#[doc(alias("SpawnItem", "EquipWearable", "EF_NODRAW"))]
+	pub unsafe fn give_hidden(
+		self,
+		definition: ItemDefinitionIndex,
+		quality: ItemQuality,
+	) -> Result<Wearable<'s>, WearableError> {
+		// SAFETY: As for `give`: the caller vouches for the native creation path,
+		// and `tf_wearable` takes any definition. Item generation falls back to
+		// the item's own class should the override have no factory, which
+		// `give_with` then refuses as no wearable.
+		let wearable = unsafe {
+			self.give_with(|origin| {
+				weapons::generate_quality_item(
+					self.server,
+					definition,
+					origin,
+					Some(WEARABLE_CLASS_NAME),
+					quality,
+					ItemLevel::DEFAULT,
+				)
+				.map_err(WearableError::CreationFailedNative)
+			})
+		}?;
+
+		// Hidden in the callback that equipped it, so that no client is sent it
+		// drawn.
+		let entity = wearable.entity;
+		let hidden = self
+			.server
+			.valve_engine()
+			.map_err(WearableError::from)
+			.and_then(|engine| {
+				let effects = entity.effects()?;
+
+				Ok(entity.set_effects(engine, effects | Effects::NO_DRAW)?)
+			});
+
+		if let Err(error) = hidden {
+			// SAFETY: As above: the caller's guarantees cover removing the item
+			// this call equipped.
+			let _ = unsafe { self.remove(wearable) };
+
+			return Err(error);
 		}
 
 		Ok(wearable)
@@ -934,6 +1018,10 @@ pub enum WearableError {
 	/// Another entity owns the wearable.
 	#[error("the wearable is owned by another entity")]
 	DifferentOwner,
+
+	/// An entity's data field could not be read or written.
+	#[error(transparent)]
+	Field(#[from] FieldError),
 
 	/// The game already networks [`MAX_NETWORKED_WEARABLES`] entries of the
 	/// player's list, so equipping another would push the oldest out of them.
