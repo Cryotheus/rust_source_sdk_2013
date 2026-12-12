@@ -31,7 +31,7 @@
 //!   and a map's building for each level the map gives it.
 //! - [`BuildingCallbacks::wrench_hit`] runs before
 //!   `CBaseObject::InputWrenchHit`, as an engineer's wrench hits a building of
-//!   their team, and can refuse the hit. A wrench hitting the other team's
+//!   their team, and can refuse the hit, or skip it as having worked. A wrench hitting the other team's
 //!   building damages it instead.
 //!
 //! # When to install
@@ -289,6 +289,7 @@ impl Handler<InputWrenchHit> for BuildingRoute<WrenchHitFn> {
 		match (route.callback)(server, hit) {
 			WrenchHitAction::Continue => HookAction::Ignore,
 			WrenchHitAction::Refuse => HookAction::Supersede(false),
+			WrenchHitAction::Worked => HookAction::Supersede(true),
 		}
 	}
 }
@@ -361,6 +362,11 @@ pub enum WrenchHitAction {
 	/// sapper nor speeds up construction, nor repairs, refills or upgrades the
 	/// building, and the wrench counts it as doing nothing.
 	Refuse,
+
+	/// Skips `InputWrenchHit` as [`Refuse`](Self::Refuse) does, but the wrench
+	/// counts the hit as having worked, as for a callback that did the hit's
+	/// work elsewhere: an engineer's wrench plays its success sound.
+	Worked,
 }
 
 impl MetamodApi<'_> {
