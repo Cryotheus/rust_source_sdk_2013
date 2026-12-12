@@ -2,7 +2,7 @@
 //! and secondary ammunition, then calls `DispenseMetal`. Hooking only the
 //! latter cannot replace or charge for the ammunition supplied first. Also
 //! the ABI of the inherited disable-state updater, of the heal rate and
-//! radius getters, and of `StartHealing`.
+//! radius getters, of `StartHealing`, and of `PlayActiveSound`.
 
 use crate::vtable_slot;
 use std::mem::offset_of;
@@ -37,6 +37,14 @@ pub type DispenserFloatFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity) ->
 pub type StartHealingFn =
 	unsafe extern "C" fn(this: *mut sys::CBaseEntity, other: *mut sys::CBaseEntity);
 
+/// `void CObjectDispenser::PlayActiveSound()`, with the dispenser as its
+/// receiver. `OnGoActive` calls it each time the dispenser goes active, as it
+/// finishes building, an upgrade or a redeploy, to start its looping idle hum
+/// (`Building_Dispenser.Idle`), which plays until it is destroyed, carried or
+/// built anew.
+#[doc(alias("PlayActiveSound"))]
+pub type PlayActiveSoundFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity);
+
 /// `void CBaseObject::UpdateDisabledState()`, inherited by a stock
 /// CObjectDispenser. Native sapper/plasma and Show/Enable transitions call it
 /// before consulting the disabled flag or attempting to activate the building.
@@ -68,6 +76,12 @@ const _: fn(
 ) -> unsafe extern "C" fn(*mut sys::CObjectDispenser, *mut sys::CBaseEntity) =
 	|vtable| vtable.CObjectDispenser_StartHealing;
 
+// Keep the idle sound starter's signature tied to the generated declaration.
+const _: fn(
+	&sys::CObjectDispenser__bindgen_vtable,
+) -> unsafe extern "C" fn(*mut sys::CObjectDispenser) =
+	|vtable| vtable.CObjectDispenser_PlayActiveSound;
+
 // Keep the no-argument, no-result signature tied to the generated declaration.
 const _: fn(
 	&sys::CObjectDispenser__bindgen_vtable,
@@ -97,6 +111,14 @@ pub const GET_DISPENSER_RADIUS_SLOT: usize = vtable_slot!(
 pub const GET_HEAL_RATE_SLOT: usize = vtable_slot!(
 	sys::CObjectDispenser__bindgen_vtable,
 	CObjectDispenser_GetHealRate
+);
+
+/// The slot of `CObjectDispenser::PlayActiveSound` in a dispenser's primary
+/// vtable, derived from the generated ABI.
+#[doc(alias("PlayActiveSound"))]
+pub const PLAY_ACTIVE_SOUND_SLOT: usize = vtable_slot!(
+	sys::CObjectDispenser__bindgen_vtable,
+	CObjectDispenser_PlayActiveSound
 );
 
 /// The slot of `CObjectDispenser::StartHealing` in a dispenser's primary
