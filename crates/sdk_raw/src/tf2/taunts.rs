@@ -1,9 +1,10 @@
-//! Hand-written ABI of TF2's taunt attacks, and of the delay of a taunt's
-//! looping sound ([`SOUND_LOOP_TIME_OFFSET`]): the two `CTFPlayer` members in
-//! which a taunt schedules its attack, `m_iTauntAttack`, a `taunt_attack_t`,
-//! and `m_flTauntAttackTime`, the game time it lands after. Neither is
-//! networked, so they are read at their offsets in the generated layout,
-//! where the game's own code reads them too.
+//! Hand-written ABI of TF2's taunt attacks, of the delay of a taunt's looping
+//! sound ([`SOUND_LOOP_TIME_OFFSET`]), and of the time before which the taunt
+//! commands start no taunt ([`NEXT_START_TIME_OFFSET`]): the two `CTFPlayer`
+//! members in which a taunt schedules its attack, `m_iTauntAttack`, a
+//! `taunt_attack_t`, and `m_flTauntAttackTime`, the game time it lands after.
+//! Neither is networked, so they are read at their offsets in the generated
+//! layout, where the game's own code reads them too.
 //!
 //! `CTFPlayer::PostThink` runs a scheduled attack through `DoTauntAttack`, a
 //! function no vtable holds, in the player's first think after moving once its
@@ -24,6 +25,12 @@ pub const ATTACK_OFFSET: usize = offset_of!(sys::CTFPlayer, m_iTauntAttack);
 /// The offset of `CTFPlayer::m_flTauntAttackTime` in players: the game time
 /// after which the scheduled attack lands, or 0 for none.
 pub const ATTACK_TIME_OFFSET: usize = offset_of!(sys::CTFPlayer, m_flTauntAttackTime);
+
+/// The offset of `CTFPlayer::m_flTauntNextStartTime` in players: the game
+/// time before which the `taunt` and `weapon_taunt` commands start no taunt,
+/// set as a taunt starts to the end of its scene, or 2 seconds on for a
+/// press-and-hold taunt, and -1 for a player who never taunted.
+pub const NEXT_START_TIME_OFFSET: usize = offset_of!(sys::CTFPlayer, m_flTauntNextStartTime);
 
 /// The offset of `CTFPlayer::m_flTauntSoundLoopTime` in players: the game
 /// time after which the player's think starts their taunt's looping sound
@@ -75,6 +82,30 @@ pub unsafe fn cancel_sound_loop(player: NonNull<sys::CBaseEntity>) {
 			.byte_add(SOUND_LOOP_TIME_OFFSET)
 			.cast::<f32>()
 			.write(0.0);
+	}
+}
+
+/// Lets `player`'s `taunt` and `weapon_taunt` commands start a taunt again at
+/// once: sets the time before which they start none back to -1, as the game
+/// sets it for a player who never taunted. The game's other checks, such as
+/// whether the player taunts already, still apply.
+///
+/// # Safety
+///
+/// `player` is a live `CTFPlayer`, which nothing else reads or writes during
+/// the call.
+#[doc(alias("m_flTauntNextStartTime"))]
+pub unsafe fn clear_next_start_time(player: NonNull<sys::CBaseEntity>) {
+	// SAFETY: The caller vouches for the player, a `CTFPlayer` as every TF2
+	// player is, whose member is at this offset of the generated layout, a
+	// 4-byte float the game writes the same way. It is not networked.
+	unsafe {
+		player
+			.as_ptr()
+			.cast::<u8>()
+			.byte_add(NEXT_START_TIME_OFFSET)
+			.cast::<f32>()
+			.write(-1.0);
 	}
 }
 

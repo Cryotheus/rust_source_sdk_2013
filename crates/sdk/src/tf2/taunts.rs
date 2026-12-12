@@ -93,6 +93,16 @@ impl<'s> PlayerTaunts<'s> {
 		unsafe { raw_taunts::cancel_sound_loop(self.raw_player()) }
 	}
 
+	/// Lets the player's `taunt` and `weapon_taunt` commands start a taunt again
+	/// at once, which the game holds off after each taunt starts until its scene
+	/// would end, as for a taunt [stopped](Self::stop) at its start. The game's
+	/// other checks, such as whether the player taunts already, still apply.
+	#[doc(alias("m_flTauntNextStartTime"))]
+	pub fn clear_next_start_time(self) {
+		// SAFETY: As for `scheduled_attack`.
+		unsafe { raw_taunts::clear_next_start_time(self.raw_player()) }
+	}
+
 	/// Ends the player's press-and-hold taunt as letting go of the taunt key
 	/// does, after its least time and through its outro, if it has them.
 	/// Returns whether the player was in such a taunt; the game would read
