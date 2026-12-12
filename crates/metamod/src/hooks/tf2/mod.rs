@@ -6,6 +6,7 @@ pub mod blocked;
 pub mod body_target;
 pub mod bot;
 pub mod building;
+pub mod building_health;
 pub mod bullets;
 pub mod chat;
 pub mod class;

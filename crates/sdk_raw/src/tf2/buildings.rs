@@ -3,8 +3,8 @@
 //! spawn flags, solidity values and teleporter types of
 //! `game/server/tf/tf_obj*.h`. Also the signatures and vtable slots of the
 //! `CBaseObject` methods that run as a building dies, finishes being built,
-//! starts upgrading, is hit by a wrench, and is repaired, which
-//! `metamod_source`'s building hooks hook.
+//! starts upgrading, is hit by a wrench, is repaired, and finds its most
+//! health at its level, which `metamod_source`'s building hooks hook.
 //!
 //! [`objects`](super::objects) holds the ABI of where buildings may be
 //! placed, and the search for building classes' vtables.
@@ -69,6 +69,22 @@ pub type FinishedBuildingFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity);
 /// Both construction work and assembly animation read this same value.
 #[doc(alias("GetConstructionMultiplier"))]
 pub type GetConstructionMultiplierFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity) -> f32;
+
+/// The signature of `CBaseObject::GetMaxHealthForCurrentLevel`, `int ()`,
+/// with the building as its receiver, which answers the most health the
+/// building has at its level: its kind's base health (150 for a sentry or a
+/// dispenser, 100 for a mini-sentry), times the builder's
+/// `mult_engy_building_health` unless it is disposable, then for a building
+/// that is no mini-building, times 1.2 for each level past the first. The
+/// sentry overrides it, and takes two thirds of `CBaseObject`'s for a small
+/// sentry (`build_small_sentries`).
+///
+/// TF2 sets the building's max health (`m_iMaxHealth`) to what it answers as
+/// the building spawns, starts each level, becomes a mini-building, is
+/// redeployed and reverse-builds, and fills its health to it as it starts a
+/// level. Construction raises the health toward the max health it set.
+#[doc(alias("GetMaxHealthForCurrentLevel"))]
+pub type GetMaxHealthForCurrentLevelFn = unsafe extern "C" fn(this: *mut sys::CBaseEntity) -> c_int;
 
 /// The signature of `CBaseObject::InputWrenchHit`,
 /// `bool (CTFPlayer *, CTFWrench *, Vector)`, with the building as its
@@ -174,6 +190,12 @@ const _: fn(
 ) -> unsafe extern "C" fn(*mut sys::CBaseObject, *mut sys::CTFPlayer) -> bool =
 	|vtable| vtable.CBaseObject_CanBeUpgraded;
 
+// The generated method takes only its receiver and returns an `int`.
+const _: fn(
+	&sys::CBaseObject__bindgen_vtable,
+) -> unsafe extern "C" fn(*mut sys::CBaseObject) -> c_int =
+	|vtable| vtable.CBaseObject_GetMaxHealthForCurrentLevel;
+
 // The generated method takes only its receiver and returns a C++ float.
 const _: fn(
 	&sys::CBaseObject__bindgen_vtable,
@@ -237,6 +259,15 @@ pub const FINISHED_BUILDING_SLOT: usize = vtable_slot!(
 pub const GET_CONSTRUCTION_MULTIPLIER_SLOT: usize = vtable_slot!(
 	sys::CBaseObject__bindgen_vtable,
 	CBaseObject_GetConstructionMultiplier
+);
+
+/// The slot of `CBaseObject::GetMaxHealthForCurrentLevel` in a TF2 building's
+/// primary vtable, from the generated binding, which every building class
+/// keeps.
+#[doc(alias("GetMaxHealthForCurrentLevel"))]
+pub const GET_MAX_HEALTH_FOR_CURRENT_LEVEL_SLOT: usize = vtable_slot!(
+	sys::CBaseObject__bindgen_vtable,
+	CBaseObject_GetMaxHealthForCurrentLevel
 );
 
 /// The slot of `CBaseObject::InputWrenchHit` in a TF2 building's primary
