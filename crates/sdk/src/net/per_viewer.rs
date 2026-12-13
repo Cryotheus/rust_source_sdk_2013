@@ -67,16 +67,20 @@ pub enum PerViewerError {
 		kind: PropKind,
 	},
 
-	/// The property already has per-client values from this plugin.
+	/// The property already has per-client values from this plugin, or is
+	/// given twice.
 	#[error("`{name}` already has per-client values")]
 	AlreadyOverridden {
-		/// The property's name.
+		/// The property's name, or the names of the properties given.
 		name: String,
 	},
 
-	/// [`MAX_PER_VIEWER_PROPS`] properties already have per-client values from
-	/// this plugin.
-	#[error("{MAX_PER_VIEWER_PROPS} properties already have per-client values")]
+	/// No property was given.
+	#[error("no property was given per-client values")]
+	NoProps,
+
+	/// The plugin's [`MAX_PER_VIEWER_PROPS`] overrides are all installed.
+	#[error("all {MAX_PER_VIEWER_PROPS} per-client overrides are installed")]
 	Full,
 
 	/// The engine's writes could not be patched.
@@ -109,8 +113,8 @@ impl PerViewerOverride {
 	/// on any thread, as the [module](self) describes, so it should be cheap.
 	///
 	/// Fails if the property is not a single value, if this plugin already
-	/// gives it per-client values or gives [`MAX_PER_VIEWER_PROPS`]
-	/// properties them, or if the engine's writes cannot be patched.
+	/// gives it per-client values or has installed [`MAX_PER_VIEWER_PROPS`]
+	/// overrides, or if the engine's writes cannot be patched.
 	pub fn install<F>(
 		server: Server<'_>,
 		prop: SendProp<'_>,
@@ -122,13 +126,37 @@ impl PerViewerOverride {
 		Self::install_with_triggers(server, prop, &[], callback)
 	}
 
-	/// Installs as [`Self::install`] does, and has [`Viewed::triggered`] tell
-	/// the callback whether a write carries any of `triggers`, of any class,
-	/// or brings the entity into the client's view. A trigger that is a
-	/// nested table stands for every property in it.
-	pub fn install_with_triggers<F>(
+	/// Gives several properties per-client values through one override,
+	/// which takes one of the [`MAX_PER_VIEWER_PROPS`] slots: for each update
+	/// a client receives of an entity the override covers, every one of
+	/// `props` its class sends is written, with what `callback` returns for it,
+	/// which [`Viewed::target`] tells apart, or the packed value for `None`.
+	///
+	/// A property that a class's table nests several times, as the fields of
+	/// `DT_Animationlayer` nest once for each of `m_AnimOverlay`'s layers, is
+	/// written at each place, which [`Viewed::occurrence`] tells apart, in the
+	/// order the engine flattens the table. For an integer,
+	/// [`Viewed::packed_int`] gives the value written at that place, so a
+	/// callback can map values without knowing the place.
+	///
+	/// Fails as [`Self::install`] does, for any of the properties, and if
+	/// `props` is empty or holds one property twice.
+	pub fn install_many<F>(
 		server: Server<'_>,
-		prop: SendProp<'_>,
+		props: &[SendProp<'_>],
+		callback: F,
+	) -> Result<Self, PerViewerError>
+	where
+		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
+	{
+		Self::install_many_with_triggers(server, props, &[], callback)
+	}
+
+	/// Installs as [`Self::install_many`] does, with `triggers` as
+	/// [`Self::install_with_triggers`] takes them.
+	pub fn install_many_with_triggers<F>(
+		server: Server<'_>,
+		props: &[SendProp<'_>],
 		triggers: &[SendProp<'_>],
 		callback: F,
 	) -> Result<Self, PerViewerError>
@@ -144,11 +172,31 @@ impl PerViewerOverride {
 		trigger_props.sort_unstable();
 		trigger_props.dedup();
 
-		let name = || prop.name().to_string_lossy().into_owned();
-		let kind = prop.kind();
+		let names = || {
+			props
+				.iter()
+				.map(|prop| prop.name().to_string_lossy())
+				.collect::<Vec<_>>()
+				.join(", ")
+		};
 
-		if !SentValue::sendable(kind) {
-			return Err(PerViewerError::NotAValue { name: name(), kind });
+		if props.is_empty() {
+			return Err(PerViewerError::NoProps);
+		}
+
+		let mut kinds = Vec::with_capacity(props.len());
+
+		for &prop in props {
+			let kind = prop.kind();
+
+			if !SentValue::sendable(kind) {
+				return Err(PerViewerError::NotAValue {
+					name: prop.name().to_string_lossy().into_owned(),
+					kind,
+				});
+			}
+
+			kinds.push(kind);
 		}
 
 		// SAFETY: The engine factory's module is the loaded engine, which stays
@@ -161,6 +209,13 @@ impl PerViewerOverride {
 
 		let handler = move |call: ViewerCall| {
 			let Ok(entity_index) = usize::try_from(call.object_id) else {
+				return false;
+			};
+
+			let Some(&kind) = usize::try_from(call.target)
+				.ok()
+				.and_then(|target| kinds.get(target))
+			else {
 				return false;
 			};
 
@@ -178,6 +233,10 @@ impl PerViewerOverride {
 					.and_then(NonZeroUsize::new),
 				entering: call.entering,
 				triggered,
+				target: usize::try_from(call.target).unwrap_or(0),
+				occurrence: usize::try_from(call.occurrence).unwrap_or(0),
+				// SAFETY: As above.
+				packed_int: unsafe { call.packed_int() },
 			};
 
 			match callback(viewed) {
@@ -192,29 +251,48 @@ impl PerViewerOverride {
 			}
 		};
 
-		let raw_prop = NonNull::new(prop.as_ptr()).expect("a send property is never null");
+		let raw_props = props
+			.iter()
+			.map(|prop| NonNull::new(prop.as_ptr()).expect("a send property is never null"))
+			.collect::<Vec<_>>();
 
-		// SAFETY: The property is one of the game DLL's send tables', which are
+		// SAFETY: The properties are the game DLL's send tables', which are
 		// statics, and this is the main thread, as above. The handler writes
-		// only a value of the property's type, and a `'static` string.
-		let id = unsafe { raw::add(raw_prop, Box::new(handler)) }.map_err(|error| {
+		// only a value of each property's type, and a `'static` string.
+		let id = unsafe { raw::add_many(&raw_props, Box::new(handler)) }.map_err(|error| {
 			if !raw::any_added() {
 				// SAFETY: As above.
 				let _ = unsafe { raw::uninstall() };
 			}
 
 			match error {
-				AddError::NotAValue => PerViewerError::NotAValue { name: name(), kind },
-				AddError::AlreadyAdded => PerViewerError::AlreadyOverridden { name: name() },
+				AddError::NotAValue => PerViewerError::NoProps,
+				AddError::AlreadyAdded => PerViewerError::AlreadyOverridden { name: names() },
 				AddError::Full => PerViewerError::Full,
 			}
 		})?;
 
 		Ok(Self {
 			id,
-			prop: raw_prop,
+			prop: raw_props[0],
 			_not_thread_safe: PhantomData,
 		})
+	}
+
+	/// Installs as [`Self::install`] does, and has [`Viewed::triggered`] tell
+	/// the callback whether a write carries any of `triggers`, of any class,
+	/// or brings the entity into the client's view. A trigger that is a
+	/// nested table stands for every property in it.
+	pub fn install_with_triggers<F>(
+		server: Server<'_>,
+		prop: SendProp<'_>,
+		triggers: &[SendProp<'_>],
+		callback: F,
+	) -> Result<Self, PerViewerError>
+	where
+		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
+	{
+		Self::install_many_with_triggers(server, &[prop], triggers, callback)
 	}
 
 	/// Whether the override covers the entity at an edict index.
@@ -228,7 +306,7 @@ impl PerViewerOverride {
 		raw::is_added(self.id)
 	}
 
-	/// The property, for low-level interop.
+	/// The property, or the first of several, for low-level interop.
 	pub const fn prop_ptr(&self) -> *mut sys::SendProp {
 		self.prop.as_ptr()
 	}
@@ -265,6 +343,9 @@ pub struct Viewed {
 	viewer: Option<NonZeroUsize>,
 	entering: bool,
 	triggered: bool,
+	target: usize,
+	occurrence: usize,
+	packed_int: Option<i32>,
 }
 
 impl Viewed {
@@ -278,6 +359,27 @@ impl Viewed {
 	/// The edict index of the entity whose property is written.
 	pub const fn entity_index(self) -> usize {
 		self.entity_index
+	}
+
+	/// How many times the property written came before this place of it in
+	/// the class's flattened table, as
+	/// [`PerViewerOverride::install_many`] describes: 0 for a property the
+	/// table holds once.
+	pub const fn occurrence(self) -> usize {
+		self.occurrence
+	}
+
+	/// The packed value of an integer property, as the game set it and the
+	/// engine encoded it: what the client receives for `None`. `None` for
+	/// other types.
+	pub const fn packed_int(self) -> Option<i32> {
+		self.packed_int
+	}
+
+	/// Which property is written: its position among those the override was
+	/// installed with, 0 for an override of one.
+	pub const fn target(self) -> usize {
+		self.target
 	}
 
 	/// Whether this write carries any of the override's triggers, or brings

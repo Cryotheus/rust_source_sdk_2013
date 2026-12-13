@@ -9,13 +9,6 @@ fn a_cut_header_ends_the_list() {
 	assert_eq!(next_index(&data, bits, &mut position, -1), Some(3));
 }
 
-#[test]
-fn an_index_is_inserted_in_order_once() {
-	assert_eq!(with_index(&[1, 5, 9], 6), [1, 5, 6, 9]);
-	assert_eq!(with_index(&[1, 5, 9], 5), [1, 5, 9]);
-	assert_eq!(with_index(&[], 3), [3]);
-}
-
 /// The bytes of `words`.
 fn bytes(words: &[u32]) -> Vec<u8> {
 	words.iter().flat_map(|word| word.to_le_bytes()).collect()
@@ -25,12 +18,28 @@ fn bytes(words: &[u32]) -> Vec<u8> {
 fn finds_the_value_of_a_sent_property() {
 	let (data, bits) = state(&[(1, 9), (40, 21), (300, 33)]);
 
-	let range = find_value(&data, bits, 40, skip_six).unwrap();
+	let found = find_values(&data, bits, &[0, 40, 41, 300], skip_six);
+	let range = found[1].clone().unwrap();
 
 	assert_eq!(range.len(), 6);
 	assert_eq!(read_bits(&data, bits, range.start, 6), Some(21));
-	assert_eq!(find_value(&data, bits, 41, skip_six), None);
-	assert_eq!(find_value(&data, bits, 0, skip_six), None);
+	assert_eq!(found[0], None);
+	assert_eq!(found[2], None);
+	assert_eq!(
+		read_bits(&data, bits, found[3].clone().unwrap().start, 6),
+		Some(33)
+	);
+	assert!(find_values(&data, bits, &[], skip_six).is_empty());
+}
+
+#[test]
+fn indices_are_merged_in_order_once() {
+	assert_eq!(
+		with_indices(&[1, 5, 9], &[0, 5, 6, 12]),
+		[0, 1, 5, 6, 9, 12]
+	);
+	assert_eq!(with_indices(&[1, 5, 9], &[]), [1, 5, 9]);
+	assert_eq!(with_indices(&[], &[3, 4]), [3, 4]);
 }
 
 #[test]
@@ -39,6 +48,17 @@ fn indices_of_every_width_read_back() {
 	let (data, bits) = state(&props);
 
 	assert_eq!(props_of(&data, bits), props);
+}
+
+#[test]
+fn integers_decode_as_the_engine_encodes_them() {
+	let (data, bits) = raw_bits(&[(0b1111_1110, 8), (0xfff, 12)]);
+
+	assert_eq!(decode_int(&data, 0..8, 8, false, false), Some(-2));
+	assert_eq!(decode_int(&data, 0..8, 8, true, false), Some(254));
+	assert_eq!(decode_int(&data, 8..20, 12, true, false), Some(4095));
+	assert_eq!(decode_int(&data, 8..20, 8, true, false), None);
+	assert!(bits >= 20);
 }
 
 /// The `(index, value)` pairs of a state of 6-bit values.
@@ -61,33 +81,31 @@ fn props_of(data: &[u8], bits: usize) -> Vec<(u32, u32)> {
 	props
 }
 
+/// The bytes of `values`, each `(value, width)`, written in order.
+fn raw_bits(values: &[(u32, u32)]) -> (Vec<u8>, usize) {
+	let mut out = BitWriter::default();
+
+	for &(value, width) in values {
+		out.push(value, width);
+	}
+
+	let bits = out.len();
+
+	(bytes(&out.into_padded_words()), bits)
+}
+
 /// Skips a value of 6 bits.
 fn skip_six(_: u32, position: usize) -> Option<usize> {
 	Some(position + 6)
 }
 
 #[test]
-fn splicing_a_value_keeps_every_other_property() {
-	let (data, bits) = state(&[(1, 9), (40, 21), (300, 33)]);
-	let range = find_value(&data, bits, 40, skip_six).unwrap();
-
-	let spliced = splice(&data, bits, range, &[2], 6);
-	let spliced_bits = spliced.len();
-
-	assert_eq!(spliced_bits, bits);
-	assert_eq!(
-		props_of(&bytes(&spliced.into_padded_words()), spliced_bits),
-		[(1, 9), (40, 2), (300, 33)]
-	);
-}
-
-#[test]
 fn splicing_a_wider_value_moves_the_rest() {
 	let (data, bits) = state(&[(1, 9), (40, 21), (300, 33)]);
-	let range = find_value(&data, bits, 1, skip_six).unwrap();
+	let range = find_values(&data, bits, &[1], skip_six)[0].clone().unwrap();
 
 	// A 38-bit value in place of the first, then 6-bit values again.
-	let spliced = splice(&data, bits, range, &[0xdead_beef, 0x2a], 38);
+	let spliced = splice_many(&data, bits, &[(range, &[0xdead_beef, 0x2a][..], 38)]);
 	let spliced_bits = spliced.len();
 	let spliced = bytes(&spliced.into_padded_words());
 
@@ -117,6 +135,22 @@ fn splicing_a_wider_value_moves_the_rest() {
 	assert_eq!(read_bits(&spliced, spliced_bits, position, 6), Some(21));
 }
 
+#[test]
+fn splicing_values_keeps_every_other_property() {
+	let (data, bits) = state(&[(1, 9), (40, 21), (300, 33)]);
+	let found = find_values(&data, bits, &[1, 40], skip_six);
+	let (first, second) = (found[0].clone().unwrap(), found[1].clone().unwrap());
+
+	let spliced = splice_many(&data, bits, &[(first, &[7][..], 6), (second, &[2][..], 6)]);
+	let spliced_bits = spliced.len();
+
+	assert_eq!(spliced_bits, bits);
+	assert_eq!(
+		props_of(&bytes(&spliced.into_padded_words()), spliced_bits),
+		[(1, 7), (40, 2), (300, 33)]
+	);
+}
+
 /// A packed state of `(index, value)` pairs, each value 6 bits wide, with
 /// its terminating bit.
 fn state(props: &[(u32, u32)]) -> (Vec<u8>, usize) {
@@ -134,6 +168,20 @@ fn state(props: &[(u32, u32)]) -> (Vec<u8>, usize) {
 	let bits = out.len();
 
 	(bytes(&out.into_padded_words()), bits)
+}
+
+#[test]
+fn variable_length_integers_decode_zigzag_unless_unsigned() {
+	// 300 is 0b10_0101100: 0xac, then 0x02.
+	let (data, _) = raw_bits(&[(0xac, 8), (0x02, 8)]);
+
+	assert_eq!(decode_int(&data, 0..16, 0, true, true), Some(300));
+	assert_eq!(decode_int(&data, 0..16, 0, false, true), Some(150));
+	assert_eq!(decode_int(&data, 0..8, 0, true, true), None);
+
+	let (odd, _) = raw_bits(&[(3, 8)]);
+
+	assert_eq!(decode_int(&odd, 0..8, 0, false, true), Some(-2));
 }
 
 /// Writes the header of property `index` after `last`, as

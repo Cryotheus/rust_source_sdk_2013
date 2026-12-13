@@ -55,6 +55,11 @@ const LAYER_KILLME: c_int = 0x4;
 /// The most layers an entity is trusted to have.
 const MAX_LAYERS: usize = 15;
 
+/// `ACT_INVALID`: the activity of a layer the game added for a sequence
+/// rather than an activity (`AddLayeredSequence`), which
+/// [`AnimationLayers::restart_sequence_gesture`] gives its layers too.
+const NO_ACTIVITY: c_int = -1;
+
 /// The datamap member holding an entity's layers, a
 /// `CUtlVector<CAnimationLayer>`: its elements' pointer, then its allocation
 /// count and grow size, then its count at [`COUNT_OFFSET`].
@@ -83,6 +88,15 @@ pub enum AnimationLayerError {
 	/// The model has no gesture for the activity, so no layer plays it.
 	#[error("the model has no gesture for the activity")]
 	NoGesture,
+
+	/// A layer plays the gesture of the activity a sequence's layer is added
+	/// through, so none could be added for the sequence.
+	#[error("a layer plays the carrier activity's gesture")]
+	CarrierPlaying,
+
+	/// The sequence is negative.
+	#[error("the sequence is negative")]
+	InvalidSequence,
 
 	/// A layer's playback rate must be finite and nonnegative.
 	#[error("a layer's playback rate must be finite and nonnegative")]
@@ -132,12 +146,11 @@ impl<'s> AnimationLayers<'s> {
 		})
 	}
 
-	/// The active layer of `entity`, not being removed, that plays a gesture
-	/// of `activity`, as `RestartGesture` looks for one.
-	fn gesture_layer(
+	/// The first active layer of `entity`, not being removed, that `matches`.
+	fn find_layer(
 		self,
 		entity: Entity<'s>,
-		activity: c_int,
+		matches: impl Fn(&Layer) -> bool,
 	) -> Result<Option<NonNull<Layer>>, AnimationLayerError> {
 		if entity.is_marked_for_deletion() {
 			return Err(AnimationLayerError::MarkedForDeletion);
@@ -183,8 +196,18 @@ impl<'s> AnimationLayers<'s> {
 
 				layer.flags & LAYER_ACTIVE != 0
 					&& layer.flags & (LAYER_KILLME | LAYER_DYING) == 0
-					&& layer.activity == activity
+					&& matches(layer)
 			}))
+	}
+
+	/// The active layer of `entity`, not being removed, that plays a gesture
+	/// of `activity`, as `RestartGesture` looks for one.
+	fn gesture_layer(
+		self,
+		entity: Entity<'s>,
+		activity: c_int,
+	) -> Result<Option<NonNull<Layer>>, AnimationLayerError> {
+		self.find_layer(entity, |layer| layer.activity == activity)
 	}
 
 	/// Holds the gesture of `activity` on `entity` still at `cycle`, from 0 to
@@ -294,6 +317,78 @@ impl<'s> AnimationLayers<'s> {
 				autokill,
 			)
 		};
+		Ok(())
+	}
+
+	/// Plays `sequence` of `entity`'s model as a gesture from its start, once,
+	/// as the game's `AddGestureSequence` does for a sequence no activity
+	/// names, such as a creature's own gestures: restarts the layer that this
+	/// plays it in already, or adds one, which `autokill` has fade out and be
+	/// removed once it has played.
+	///
+	/// The game's function for it is not found, so the layer is added through
+	/// [`Self::restart_gesture`] for `carrier`, an activity the model has a
+	/// gesture for and the entity does not play as one, such as
+	/// `ACT_DIERAGDOLL`, and then made to play `sequence`: the game then
+	/// treats it as a layer it added for a sequence, of no activity.
+	///
+	/// Fails as [`Self::restart_gesture`] does, with
+	/// [`AnimationLayerError::CarrierPlaying`] if a layer plays `carrier`'s
+	/// gesture, with [`AnimationLayerError::NoGesture`] if the model has none
+	/// for it, and with [`AnimationLayerError::InvalidSequence`] for a negative
+	/// `sequence`.
+	#[doc(alias("AddGestureSequence", "AddLayeredSequence"))]
+	pub fn restart_sequence_gesture(
+		self,
+		server: Server<'s>,
+		entity: Entity<'s>,
+		sequence: c_int,
+		carrier: c_int,
+		autokill: bool,
+	) -> Result<(), AnimationLayerError> {
+		if sequence < 0 {
+			return Err(AnimationLayerError::InvalidSequence);
+		}
+
+		let layer = match self.find_layer(entity, |layer| {
+			layer.activity == NO_ACTIVITY && layer.sequence == sequence
+		})? {
+			Some(layer) => layer,
+
+			None => {
+				if self.gesture_layer(entity, carrier)?.is_some() {
+					return Err(AnimationLayerError::CarrierPlaying);
+				}
+
+				self.restart_gesture(entity, carrier, true, autokill)?;
+				self.gesture_layer(entity, carrier)?
+					.ok_or(AnimationLayerError::NoGesture)?
+			}
+		};
+
+		// SAFETY: `find_layer` found the layer among the live entity's layers,
+		// laid out as `Layer`, on the main thread, and nothing else holds a
+		// reference to it during this call. Fields are written through the
+		// pointer, as the game writes them in `AddLayeredSequence` and
+		// `RestartGesture`.
+		unsafe {
+			let layer = layer.as_ptr();
+
+			(*layer).sequence = sequence;
+			(*layer).activity = NO_ACTIVITY;
+			(*layer).looping = false;
+			(*layer).sequence_finished = false;
+			(*layer).cycle = 0.0;
+			(*layer).prev_cycle = 0.0;
+			(*layer).last_event_check = 0.0;
+		}
+
+		if let Some(edict) = entity.edict()
+			&& let Ok(engine) = server.valve_engine()
+		{
+			edict.full_state_changed(engine);
+		}
+
 		Ok(())
 	}
 

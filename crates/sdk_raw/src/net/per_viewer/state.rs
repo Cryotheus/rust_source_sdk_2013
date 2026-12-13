@@ -27,6 +27,10 @@ const DELTA_WIDTHS: [u32; 4] = [4, 8, 12, 32];
 /// table flattens to, past which an index ends the list.
 pub(super) const MAX_PROPS: u32 = 4096;
 
+/// The most bytes a variable-length 32-bit integer takes
+/// (`bitbuf::kMaxVarint32Bytes`).
+const VAR_INT32_BYTES: usize = 5;
+
 /// Bits written least significant first into 32-bit words, as the engine's
 /// `bf_write` writes them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,39 +110,103 @@ impl BitWriter {
 	}
 }
 
-/// Where the value of the property at flattened index `target` lies in the
-/// first `bits` bits of `data`, a packed state, or `None` if the state does
-/// not send it, or cannot be read.
-///
-/// `skip` is called with the index of each property before the target and
-/// the position of its value, and returns the position after the value, or
-/// `None` if it cannot be skipped. It is also called for the target, to tell
-/// where its value ends.
-pub(super) fn find_value(
+/// The integer encoded in the bits of `data` in `range`, as the engine's
+/// `Int_Decode` reads it: `width` bits, sign-extended unless `unsigned`, or,
+/// for a `varint`, seven bits at a time, low first, each byte flagging
+/// whether more follow, zigzag-encoded unless `unsigned`. `None` if the range
+/// does not hold exactly such a value.
+pub(super) fn decode_int(
 	data: &[u8],
-	bits: usize,
-	target: u32,
-	mut skip: impl FnMut(u32, usize) -> Option<usize>,
-) -> Option<Range<usize>> {
-	let mut position = 0;
-	let mut last = -1;
+	range: Range<usize>,
+	width: u32,
+	unsigned: bool,
+	varint: bool,
+) -> Option<i32> {
+	if varint {
+		let mut value = 0_u32;
+		let mut position = range.start;
 
-	while let Some(index) = next_index(data, bits, &mut position, last) {
-		if index >= MAX_PROPS || index > target {
-			return None;
+		for index in 0..VAR_INT32_BYTES {
+			let byte = read_bits(data, range.end, position, 8)?;
+
+			value |= (byte & 0x7f) << (7 * index);
+			position += 8;
+
+			if byte & 0x80 == 0 {
+				break;
+			}
 		}
 
-		let end = skip(index, position).filter(|&end| (position..=bits).contains(&end))?;
+		return (position == range.end).then(|| {
+			if unsigned {
+				value as i32
+			} else {
+				((value >> 1) as i32) ^ -((value & 1) as i32)
+			}
+		});
+	}
 
-		if index == target {
-			return Some(position..end);
+	if !(1..=32).contains(&width) || range.len() != width as usize {
+		return None;
+	}
+
+	let raw = read_bits(data, range.end, range.start, width)?;
+
+	Some(if unsigned || width == 32 {
+		raw as i32
+	} else {
+		((raw << (32 - width)) as i32) >> (32 - width)
+	})
+}
+
+/// Where the values of the properties at flattened indices `targets`, in
+/// ascending order, lie in the first `bits` bits of `data`, a packed state:
+/// one entry for each target, `None` if the state does not send it, or cannot
+/// be read up to it. The state is read once.
+///
+/// `skip` is called with the index of each property up to the last target
+/// and the position of its value, and returns the position after the value,
+/// or `None` if it cannot be skipped.
+pub(super) fn find_values(
+	data: &[u8],
+	bits: usize,
+	targets: &[u32],
+	mut skip: impl FnMut(u32, usize) -> Option<usize>,
+) -> Vec<Option<Range<usize>>> {
+	let mut found = vec![None; targets.len()];
+
+	let Some(&last_target) = targets.last() else {
+		return found;
+	};
+
+	let mut position = 0;
+	let mut last = -1;
+	let mut next = 0;
+
+	while let Some(index) = next_index(data, bits, &mut position, last) {
+		if index >= MAX_PROPS || index > last_target {
+			break;
+		}
+
+		let Some(end) = skip(index, position).filter(|&end| (position..=bits).contains(&end))
+		else {
+			break;
+		};
+
+		while targets.get(next).is_some_and(|&target| target < index) {
+			next += 1;
+		}
+
+		if targets.get(next) == Some(&index) {
+			found[next] = Some(position..end);
+			next += 1;
 		}
 
 		position = end;
 		last = index as i32;
 	}
 
-	None
+	found
 }
 
 /// Reads the index of the next property, after `last` (-1 before the first),
@@ -191,41 +259,65 @@ pub(super) fn read_bits(data: &[u8], bits: usize, position: usize, width: u32) -
 	Some((value & ((1_u64 << width) - 1)) as u32)
 }
 
-/// The first `bits` bits of `data` with those in `range` replaced by the
-/// first `value_bits` bits of `value`.
+/// The first `bits` bits of `data` with those in each range of `values`
+/// replaced by the first bits of its value: `(range, value, value_bits)`,
+/// the ranges in ascending order, apart.
 ///
 /// # Panics
 ///
-/// If `range` does not lie in the bits, or `value` holds fewer bits.
-pub(super) fn splice(
+/// If a range does not lie in the bits, overlaps the one before, or its value
+/// holds fewer bits.
+pub(super) fn splice_many(
 	data: &[u8],
 	bits: usize,
-	range: Range<usize>,
-	value: &[u32],
-	value_bits: usize,
+	values: &[(Range<usize>, &[u32], usize)],
 ) -> BitWriter {
-	assert!(range.start <= range.end && range.end <= bits);
+	let added = values
+		.iter()
+		.map(|(_, _, value_bits)| value_bits)
+		.sum::<usize>();
+	let mut out = BitWriter::with_capacity(bits + added);
+	let mut position = 0;
 
-	let mut out = BitWriter::with_capacity(bits - range.len() + value_bits);
+	for (range, value, value_bits) in values {
+		assert!(position <= range.start && range.start <= range.end && range.end <= bits);
 
-	out.copy(data, 0..range.start);
+		out.copy(data, position..range.start);
 
-	// SAFETY: A slice of `u32` is readable as its bytes.
-	let value_bytes =
-		unsafe { std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), size_of_val(value)) };
+		// SAFETY: A slice of `u32` is readable as its bytes.
+		let value_bytes =
+			unsafe { std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), size_of_val(*value)) };
 
-	out.copy(value_bytes, 0..value_bits);
-	out.copy(data, range.end..bits);
+		out.copy(value_bytes, 0..*value_bits);
+		position = range.end;
+	}
+
+	out.copy(data, position..bits);
 	out
 }
 
-/// `props`, a list of flattened indices in ascending order, with `index` in
-/// its place, unless it holds it already.
-pub(super) fn with_index(props: &[c_int], index: c_int) -> Vec<c_int> {
-	let mut with = props.to_vec();
+/// `props`, a list of flattened indices in ascending order, with `indices`,
+/// also in ascending order, in their places, each once.
+pub(super) fn with_indices(props: &[c_int], indices: &[c_int]) -> Vec<c_int> {
+	let mut with = Vec::with_capacity(props.len() + indices.len());
+	let (mut left, mut right) = (props.iter().peekable(), indices.iter().peekable());
 
-	if let Err(at) = with.binary_search(&index) {
-		with.insert(at, index);
+	loop {
+		let next = match (left.peek(), right.peek()) {
+			(Some(&&a), Some(&&b)) if a < b => left.next(),
+			(Some(&&a), Some(&&b)) if b < a => right.next(),
+
+			(Some(_), Some(_)) => {
+				right.next();
+				left.next()
+			}
+
+			(Some(_), None) => left.next(),
+			(None, Some(_)) => right.next(),
+			(None, None) => break,
+		};
+
+		with.extend(next.copied());
 	}
 
 	with

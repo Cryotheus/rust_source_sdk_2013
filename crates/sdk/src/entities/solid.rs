@@ -20,6 +20,8 @@
 mod tests;
 
 use crate::entities::Entity;
+use crate::entities::fields::FieldError;
+use crate::interfaces::ValveEngine;
 use crate::math::Vector;
 use crate::server::{InterfaceError, Server};
 
@@ -264,6 +266,54 @@ impl Entity<'_> {
 		}
 
 		Ok(flags.contains(flag))
+	}
+
+	/// Sets the box, in the entity's space, that the engine's traces and the
+	/// spatial partition take to surround it, as the game's
+	/// `SetSurroundingBoundsType(USE_SPECIFIED_BOUNDS)` does: `mins` and
+	/// `maxs`, scaled with its model as the game scales them, and kept aligned
+	/// with the world's axes. A ray finds the entity only where it crosses that
+	/// box, so an entity whose hitboxes reach out of its collision box, which is
+	/// the box used otherwise, needs one that covers them at any angle.
+	///
+	/// Like the game, it does not refile the entity in the spatial partition:
+	/// set it before the entity's collision box changes or it moves, which
+	/// refiles it.
+	///
+	/// Fails as [`Self::set_data_field`] does, for an entity without a
+	/// collision property.
+	#[doc(alias(
+		"SetSurroundingBoundsType",
+		"USE_SPECIFIED_BOUNDS",
+		"m_nSurroundType",
+		"m_vecSpecifiedSurroundingMins",
+		"m_vecSpecifiedSurroundingMaxs"
+	))]
+	pub fn set_specified_surrounding_bounds(
+		self,
+		engine: ValveEngine<'_>,
+		mins: Vector,
+		maxs: Vector,
+	) -> Result<(), FieldError> {
+		let scale = self
+			.data_field::<f32>(c"m_flModelScale")
+			.ok()
+			.filter(|scale| scale.is_finite() && *scale > 0.0)
+			.unwrap_or(1.0);
+
+		let (scaled_mins, scaled_maxs) = (Vector(*mins * scale), Vector(*maxs * scale));
+
+		self.set_data_field(
+			engine,
+			c"m_nSurroundType",
+			sys::SurroundingBoundsType_t_USE_SPECIFIED_BOUNDS as u8,
+		)?;
+		self.set_data_field(engine, c"m_vecSpecifiedSurroundingMinsPreScaled", mins)?;
+		self.set_data_field(engine, c"m_vecSpecifiedSurroundingMaxsPreScaled", maxs)?;
+		self.set_data_field(engine, c"m_vecSpecifiedSurroundingMins", scaled_mins)?;
+		self.set_data_field(engine, c"m_vecSpecifiedSurroundingMaxs", scaled_maxs)?;
+		self.set_data_field(engine, c"m_vecSurroundingMins", scaled_mins)?;
+		self.set_data_field(engine, c"m_vecSurroundingMaxs", scaled_maxs)
 	}
 
 	/// Sets or clears the entity's [`SolidFlags::TRIGGER_TOUCH_DEBRIS`], and
