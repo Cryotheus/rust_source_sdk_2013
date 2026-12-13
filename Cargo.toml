@@ -2,6 +2,7 @@
 resolver = "3"
 default-members = ["crates/sdk"]
 members = ["crates/*"]
+exclude = ["vendor/smallvec-wrapper"]
 
 [workspace.package]
 authors = ["Cryotheum"]
@@ -10,15 +11,15 @@ repository = "https://github.com/Cryotheus/rust_source_sdk_2013"
 version = "0.1.0-alpha.8"
 
 [workspace.dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 bindgen = "0.73.2"
 bitflags = "2.13.2"
-chrono = "0.4.45"
 crys_bricks = { version = "0.2.0", path = "crates/crys_bricks" }
-log = "0.4.34"
+dotenvy = "0.15.7"
+log = "0.4.35"
 prettyplease = "0.3.0"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
-rscode = { version = "1.2.0", default-features = false }
-syn = { version = "3.0.6", features = ["full", "visit"] }
+rscode = { version = "1.8.1", default-features = false }
+syn = { version = "3.0.10", features = ["full", "visit"] }
 thiserror = "2.0.21"

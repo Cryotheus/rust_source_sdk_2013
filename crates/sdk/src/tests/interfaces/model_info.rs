@@ -18,7 +18,7 @@ fn model_file(names: &[&str]) -> Vec<u8> {
 	let start = size_of::<sys::studiohdr_t>();
 	let mut file = vec![0; start + size * names.len()];
 
-	let mut put = |file: &mut Vec<u8>, at: usize, value: usize| {
+	let put = |file: &mut [u8], at: usize, value: usize| {
 		file[at..at + 4].copy_from_slice(&c_int::try_from(value).unwrap().to_le_bytes());
 	};
 

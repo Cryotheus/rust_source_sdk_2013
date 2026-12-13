@@ -8,6 +8,20 @@ Solely for running [`source_sdk_2013_bindgen`](../sdk_bindgen) as a standalone e
 This is for development of `rust_source_sdk_2013` itself,
 and is not required for usage of the repository's crates as dependencies in your own project.
 
+## Diagnostics
+
+The [target aliases](../sdk_sys/README.md) accept `--message-format human`
+(the default) or `--message-format ndjson`. For example, when deliberately
+regenerating the Windows bindings, run `cargo +nightly bind-windows --message-format ndjson`.
+Each runner log record on stderr is a JSON object with `level`, `target` and
+`message`. Redirect the executable's stderr separately from stdout, which
+carries Cargo's `rerun-if-changed` directives. Cargo's own build messages
+are separate from the runner's log records.
+
+An explicit `--dotenv PATH` must be readable. With no flag the runner looks
+for an optional `.env` in the working directory or its ancestors. A malformed
+file stops generation without printing the offending line.
+
 ## Why?
 
 Previously, bindings were generated through a `generate-bindings` feature on [`source_sdk_2013_sys`](../sdk_sys),

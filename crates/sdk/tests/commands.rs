@@ -18,9 +18,12 @@ use source_sdk_2013::commands::{
 };
 use source_sdk_2013::interfaces::cvar::ConVarChange;
 use source_sdk_2013::interfaces::{Cvar, ValveEngine};
+use source_sdk_2013::net::messages::MAX_PRINT_LEN;
+use source_sdk_2013::net::outgoing::{Details, walk};
 use source_sdk_2013::test_support::edicts::edict_table;
 use source_sdk_2013::test_support::interfaces::cvar::mock_base;
 use source_sdk_2013::test_support::leak;
+use source_sdk_2013::test_support::net::MockChannel;
 use source_sdk_2013::test_support::server::{export, mock_binding, mock_server};
 use source_sdk_2013::{Module, Server};
 use std::cell::{Cell, RefCell};
@@ -47,6 +50,9 @@ thread_local! {
 
 	/// The edict index and message of every `IVEngineServer::ClientPrintf`.
 	static CLIENT_PRINTS: RefCell<Vec<(c_int, String)>> = const { RefCell::new(Vec::new()) };
+
+	/// Optional channel for the first player. Other clients use ClientPrintf.
+	static CHANNEL: Cell<*mut sys::INetChannel> = const { Cell::new(null_mut()) };
 
 	/// The invocations [`record`] saw.
 	static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
@@ -319,6 +325,45 @@ fn client_filters_narrow_the_clients_that_may_run_a_command() {
 	assert_eq!(filtered.current_flags(server), CommandFlags::HIDDEN);
 	assert_eq!(filtered.help_text(), c"Cancels the round.");
 	assert!(allowed.client_filter().is_none());
+}
+
+#[test]
+fn client_replies_use_reliable_prints_and_fall_back_when_refused() {
+	mock_engine();
+	let channel = MockChannel::new();
+	CHANNEL.set(channel.as_ptr());
+	let reply = "x".repeat(MAX_PRINT_LEN - 1);
+	let command = leak_pinned(
+		ConsoleCommand::new(c"sb_report", move |command: &CommandContext<'_>| {
+			command.reply(format_args!("{reply}\nend"))?;
+			Ok(())
+		})
+		.access(CommandAccess::Everyone),
+	);
+	register(command).unwrap();
+	let mut table = edict_table(2, |_| false);
+
+	assert_eq!(route(&raw mut table[1], "sb_report"), ClientRoute::Handled);
+	assert!(client_prints().is_empty());
+	let expected = [
+		(1, format!("{}\n", "x".repeat(MAX_PRINT_LEN - 1))),
+		(1, "end\n".to_owned()),
+	];
+	let sent = channel.take_sent();
+	assert_eq!(sent.len(), expected.len());
+	for ((bits, reliable), (_, text)) in sent.iter().zip(&expected) {
+		assert!(reliable);
+		let mut messages = walk(bits.reader());
+		let Details::Print { text: printed } = messages.next().unwrap().details else {
+			panic!("expected a console print");
+		};
+		assert_eq!(printed.as_bytes(), text.as_bytes());
+		assert!(messages.next().is_none());
+	}
+
+	channel.refuse();
+	assert_eq!(route(&raw mut table[1], "sb_report"), ClientRoute::Handled);
+	assert_eq!(client_prints(), expected);
 }
 
 #[test]
@@ -708,6 +753,7 @@ fn mock_engine() {
 				unexpected_call as *const (),
 				|vtable| {
 					(&raw mut (*vtable).IVEngineServer_ClientPrintf).write(client_printf);
+					(&raw mut (*vtable).IVEngineServer_GetPlayerNetInfo).write(net_info);
 				},
 			),
 		)
@@ -851,6 +897,18 @@ fn quiet_changes_are_not_announced() {
 
 	// SAFETY: The variable is leaked.
 	assert!(unsafe { vcall!(base => ConCommandBase_IsFlagSet(CommandFlags::NOTIFY.bits())) });
+}
+
+/// The test may give the first player a channel, leaked by `MockChannel`.
+unsafe extern "C" fn net_info(
+	_: *mut sys::IVEngineServer,
+	index: c_int,
+) -> *mut sys::INetChannelInfo {
+	if index == 1 {
+		CHANNEL.get().cast()
+	} else {
+		null_mut()
+	}
 }
 
 /// A handler that records the invocation and replies to its invoker.

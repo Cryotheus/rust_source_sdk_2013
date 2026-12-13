@@ -61,16 +61,18 @@ impl<'s> ModelInfo<'s> {
 		unsafe { copy_cstr(vcall!(self.as_ptr() => IVModelInfo_GetModelName(model))) }
 	}
 
-	/// The number, from 1, of the attachment named `name` among the model's own
-	/// (`numlocalattachments` of its studio header), as the game numbers them
-	/// for `LookupAttachment` and [`ParticleAttachment::Point`], or `None` if no
-	/// model has the index, it is not a studio model, or it has no attachment of
-	/// the name. Names are compared without regard to case, as the game does.
+	/// Looks up an attachment by name in a studio model's own attachment table.
+	/// The index starts at 1, as expected by [`ParticleAttachment::Point`].
+	/// Matching ignores ASCII case. Returns `None` for a missing model, a
+	/// non-studio model, or a missing or unrepresentable attachment.
 	///
-	/// Unlike [`lookup_attachment`](crate::tf2::animating::lookup_attachment),
-	/// it needs no entity with the model, so it tells what a model clients are
-	/// sent in place of the server's has. The attachments of models the model
-	/// includes are not read.
+	/// This works even when no entity uses the model on the server, for
+	/// example when a client sees a replacement model. Attachments from
+	/// included models are excluded.
+	#[cfg_attr(
+		feature = "tf2",
+		doc = "\nFor a live TF2 entity, see [`lookup_attachment`](crate::tf2::animating::lookup_attachment)."
+	)]
 	///
 	/// [`ParticleAttachment::Point`]: crate::interfaces::temp_entities::ParticleAttachment::Point
 	#[doc(alias("GetStudiomodel", "Studio_FindAttachment", "numlocalattachments"))]

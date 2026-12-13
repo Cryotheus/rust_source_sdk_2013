@@ -3,7 +3,7 @@
 //! Accepts little-endian BSP 19 and 20 with version-zero planes, nodes and
 //! models, and leaf versions zero and one. Required lumps may be raw or Source
 //! LZMA. Unsupported layouts and malformed compressed streams are errors.
-//! [`entity_lump`] separately copies the version-zero entity payload as bytes.
+//! [`entity_lump_bytes`] reads the version-zero entity payload, borrowing raw data.
 //! No Source NAV file, native interface or engine context is used.
 //!
 //! A leaf is a structural partition, not a collision-free room. Brush details,
@@ -26,6 +26,7 @@ pub mod visibility;
 mod tests;
 
 use sdk_raw::bsp as raw;
+use std::borrow::Cow;
 use thiserror::Error as ThisError;
 
 pub use partitions::{HalfSpace, Partition, Side, WorldPartitions};
@@ -437,18 +438,39 @@ fn bound(value: usize, limit: usize, resource: Resource) -> Result<(), Error> {
 	Ok(())
 }
 
-/// Copies the version-zero entity lump of a qualified BSP 19 or 20 file.
+/// Returns an owned copy of [`entity_lump_bytes`] that can outlive the BSP.
+///
+/// Compressed lumps reuse the decoder's buffer. The copy of a raw lump
+/// reports allocation failure through [`Error::Allocation`].
+pub fn entity_lump(bytes: &[u8], limits: Limits) -> Result<Vec<u8>, Error> {
+	match entity_lump_bytes(bytes, limits)? {
+		Cow::Owned(bytes) => Ok(bytes),
+
+		Cow::Borrowed(bytes) => {
+			let mut output = Vec::new();
+			reserve(&mut output, bytes.len(), Resource::ExpandedBytes)?;
+			output.extend_from_slice(bytes);
+			Ok(output)
+		}
+	}
+}
+
+/// Reads the version-zero entity lump of a qualified BSP 19 or 20 file.
+///
+/// Raw lumps borrow directly from `bytes`, including empty lumps. Source LZMA
+/// lumps own their decompressed bytes. Prefer this to [`entity_lump`] when
+/// parsing entities while the map is still in memory.
 ///
 /// Shares the geometry decoder's directory, Source LZMA and resource checks.
-/// Preserves arbitrary bytes and terminal NULs; it does not validate UTF-8,
-/// KeyValues syntax, entity references or semantics. Other lump contents and
-/// geometry are not decoded. Empty raw entity lumps return an empty vector.
-pub fn entity_lump(bytes: &[u8], limits: Limits) -> Result<Vec<u8>, Error> {
+/// Preserves arbitrary bytes and terminal NULs without validating UTF-8,
+/// KeyValues syntax, entity references or semantics. Other lump contents
+/// and geometry are not decoded.
+pub fn entity_lump_bytes(bytes: &[u8], limits: Limits) -> Result<Cow<'_, [u8]>, Error> {
 	let mut work = Work::new(limits.work);
 	let directory = lumps::Directory::read(bytes, limits, &mut work)?;
 	let mut budget = lumps::Budget::new(limits);
 	let lump = directory.prepare(raw::LUMP_ENTITIES, &[0], &mut budget, &mut work)?;
-	lump.owned()
+	lump.decode()
 }
 
 fn finite(point: [f32; 3]) -> bool {

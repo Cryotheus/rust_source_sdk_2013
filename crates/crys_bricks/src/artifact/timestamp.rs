@@ -1,8 +1,8 @@
 use crate::config::{Profile, RequireVarError};
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use jiff::{Timestamp, tz::Offset};
 use std::fmt::{Display, Formatter};
-use std::time::SystemTime;
 
+/// Formats the current UTC date, adding the hour and minute for non-release builds.
 #[derive(Debug, Clone)]
 pub struct TimestampFmt {
 	pub profile: Profile,
@@ -19,7 +19,7 @@ impl TimestampFmt {
 
 impl Display for TimestampFmt {
 	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-		let time = DateTime::<Utc>::from(SystemTime::now());
+		let time = Offset::UTC.to_datetime(Timestamp::now());
 		let day = time.day();
 		let month = time.month();
 		let year = time.year();

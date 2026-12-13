@@ -272,19 +272,6 @@ impl<'a> Lump<'a> {
 		}
 		Ok(Cow::Owned(output.bytes))
 	}
-
-	pub(super) fn owned(self) -> Result<Vec<u8>, Error> {
-		match self.decode()? {
-			Cow::Owned(bytes) => Ok(bytes),
-
-			Cow::Borrowed(bytes) => {
-				let mut output = Vec::new();
-				reserve(&mut output, bytes.len(), Resource::ExpandedBytes)?;
-				output.extend_from_slice(bytes);
-				Ok(output)
-			}
-		}
-	}
 }
 
 fn add(total: &mut usize, amount: usize, limit: usize, resource: Resource) -> Result<(), Error> {

@@ -27,7 +27,13 @@ fn main() -> anyhow::Result<()> {
 	println!("cargo:rerun-if-changed={}", env_file.display());
 
 	if env_file.is_file() {
-		dotenv::from_path(&env_file)?;
+		match dotenvy::from_path(&env_file) {
+			// A parse error otherwise includes the entire offending line in Cargo's log.
+			Err(dotenvy::Error::LineParse(_, index)) => {
+				anyhow::bail!("invalid dotenv entry at character {index}")
+			}
+			result => result?,
+		}
 	}
 
 	// Keep the supplied path spelling: Windows MSVC does not reliably accept

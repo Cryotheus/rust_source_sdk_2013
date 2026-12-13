@@ -1,5 +1,9 @@
-use super::super::{Bsp, Compression, Error, Invalid, Limits, Resource, entity_lump};
+use super::super::{
+	Bsp, Compression, Error, Invalid, Limits, Resource, entity_lump, entity_lump_bytes,
+};
+
 use super::{append_lump, put_i32, three_regions};
+use std::borrow::Cow;
 
 const ENTITY_EOS: &[u8] = &[
 	76, 90, 77, 65, 5, 0, 0, 0, 15, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 82, 105, 60, 201, 115, 7,
@@ -254,20 +258,24 @@ fn entity(stored: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn entity_bytes_are_owned_arbitrary_and_keep_terminal_nuls() {
+fn entity_bytes_borrow_raw_lumps_and_keep_terminal_nuls() {
 	for version in [19, 20] {
 		let mut bytes = header(version);
-		assert!(entity_lump(&bytes, Limits::default()).unwrap().is_empty());
-		append_lump(&mut bytes, 0, &[255, 0, 123, 0, 0]);
+		assert!(matches!(
+			entity_lump_bytes(&bytes, Limits::default()).unwrap(),
+			Cow::Borrowed([])
+		));
+		let start = append_lump(&mut bytes, 0, &[255, 0, 123, 0, 0]);
+		let raw = entity_lump_bytes(&bytes, Limits::default()).unwrap();
+		assert!(matches!(raw, Cow::Borrowed(slice) if std::ptr::eq(slice, &bytes[start..])));
 		let output = entity_lump(&bytes, Limits::default()).unwrap();
 		bytes.fill(0);
 		assert_eq!(output, [255, 0, 123, 0, 0]);
 	}
 	for stored in [ENTITY_EOS, ENTITY_MARKERLESS] {
-		assert_eq!(
-			entity_lump(&entity(stored), Limits::default()).unwrap(),
-			[0, 1, 2, 255, 0]
-		);
+		let bytes = entity(stored);
+		let decoded = entity_lump_bytes(&bytes, Limits::default()).unwrap();
+		assert!(matches!(decoded, Cow::Owned(output) if output == [0, 1, 2, 255, 0]));
 	}
 }
 
@@ -355,83 +363,29 @@ fn header(version: i32) -> Vec<u8> {
 #[test]
 fn independently_authored_markerless_zero_suffixes_use_declared_size() {
 	// These literal-only range streams end at zero arithmetic code with no EOS.
-	// In particular unknown-size decoding of zeros32 first stops at 31 bytes.
+	// Unknown-size decoding of the 32-zero stream first stops at 31 bytes.
+	for (length, encoded) in [(20, 21), (32, 26), (48, 31), (56, 33)] {
+		let mut stored = vec![
+			76, 90, 77, 65, length, 0, 0, 0, encoded, 0, 0, 0, 93, 0, 16, 0, 0,
+		];
+		stored.resize(17 + usize::from(encoded), 0);
+		assert_eq!(
+			entity_lump(&entity(&stored), Limits::default()).unwrap(),
+			vec![0; usize::from(length)],
+			"declared length {length}"
+		);
+	}
+
+	// A nonzero prefix followed by a zero suffix.
+	let stored = [
+		76, 90, 77, 65, 20, 0, 0, 0, 22, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 21, 189, 178, 225, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	];
+	let mut expected = [0; 20];
+	expected[..4].copy_from_slice(&1_f32.to_le_bytes());
 	assert_eq!(
-		entity_lump(
-			&entity(&[
-				76, 90, 77, 65, 5, 0, 0, 0, 10, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 82, 105, 60,
-				195, 7, 0, 0
-			]),
-			Limits::default()
-		)
-		.unwrap(),
-		&[0, 1, 2, 255, 0]
-	);
-	assert_eq!(
-		entity_lump(
-			&entity(&[
-				76, 90, 77, 65, 20, 0, 0, 0, 21, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-			]),
-			Limits::default()
-		)
-		.unwrap(),
-		&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-	);
-	assert_eq!(
-		entity_lump(
-			&entity(&[
-				76, 90, 77, 65, 32, 0, 0, 0, 26, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-			]),
-			Limits::default()
-		)
-		.unwrap(),
-		&[
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0
-		]
-	);
-	assert_eq!(
-		entity_lump(
-			&entity(&[
-				76, 90, 77, 65, 48, 0, 0, 0, 31, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-			]),
-			Limits::default()
-		)
-		.unwrap(),
-		&[
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-		]
-	);
-	assert_eq!(
-		entity_lump(
-			&entity(&[
-				76, 90, 77, 65, 56, 0, 0, 0, 33, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-			]),
-			Limits::default()
-		)
-		.unwrap(),
-		&[
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-		]
-	);
-	assert_eq!(
-		entity_lump(
-			&entity(&[
-				76, 90, 77, 65, 20, 0, 0, 0, 22, 0, 0, 0, 93, 0, 16, 0, 0, 0, 0, 0, 21, 189, 178,
-				225, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-			]),
-			Limits::default()
-		)
-		.unwrap(),
-		&[
-			0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-		]
+		entity_lump(&entity(&stored), Limits::default()).unwrap(),
+		expected
 	);
 }
 

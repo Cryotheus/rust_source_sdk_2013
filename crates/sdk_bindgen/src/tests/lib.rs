@@ -26,11 +26,13 @@ fn full_player_headers_cannot_regress_to_opaque_records() {
 fn generated_manifest_paths_cannot_escape_the_output_root() {
 	for invalid in [
 		"",
-		"/absolute.rs",
-		"../outside.rs",
-		"nested/../outside.rs",
-		r"nested\outside.rs",
-		"C:/outside.rs",
+		"/mod.rs",
+		"../mod.rs",
+		"nested/../mod.rs",
+		"nested/.. /mod.rs",
+		r"nested\outside/mod.rs",
+		"C:/mod.rs",
+		"headers/user-owned.txt",
 	] {
 		assert!(
 			generated_path_from_key(invalid).is_err(),
@@ -42,6 +44,78 @@ fn generated_manifest_paths_cannot_escape_the_output_root() {
 		generated_path_from_key("headers/public/mod.rs").unwrap(),
 		PathBuf::from("headers/public/mod.rs")
 	);
+}
+
+#[test]
+fn generated_write_rejects_a_bad_manifest_before_removing_any_files() {
+	let directory = TempDir::new();
+	let root = directory.path();
+	let current = GeneratedBindings {
+		files: BTreeMap::from([(PathBuf::from("mod.rs"), "new".to_owned())]),
+		included_files: Vec::new(),
+	};
+	fs::create_dir(root.join("old")).unwrap();
+	fs::write(root.join("old/mod.rs"), "old").unwrap();
+	fs::write(root.join("mod.rs"), "original").unwrap();
+	fs::write(root.join("notes.txt"), "keep").unwrap();
+
+	for manifest in [
+		String::from("old/mod.rs\n"),
+		format!("{GENERATED_MANIFEST_HEADER}old/mod.rs\nnotes.txt\n"),
+		format!("{GENERATED_MANIFEST_HEADER}old/mod.rs\n../mod.rs\n"),
+	] {
+		fs::write(root.join(GENERATED_FILES_MANIFEST), &manifest).unwrap();
+		assert_eq!(
+			current.write(root).unwrap_err().kind(),
+			std::io::ErrorKind::InvalidData
+		);
+		assert_eq!(fs::read_to_string(root.join("old/mod.rs")).unwrap(), "old");
+		assert_eq!(fs::read_to_string(root.join("mod.rs")).unwrap(), "original");
+		assert_eq!(fs::read_to_string(root.join("notes.txt")).unwrap(), "keep");
+		assert_eq!(
+			fs::read_to_string(root.join(GENERATED_FILES_MANIFEST)).unwrap(),
+			manifest
+		);
+	}
+}
+
+#[test]
+fn generated_write_rejects_linked_directories_for_stale_and_current_files() {
+	let directory = TempDir::new();
+	let outside = TempDir::new();
+	let root = directory.path();
+	let link = root.join("linked");
+	#[cfg(unix)]
+	std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+	#[cfg(windows)]
+	if let Err(error) = std::os::windows::fs::symlink_dir(outside.path(), &link) {
+		// Creating symbolic links on Windows may require Developer Mode.
+		if error.raw_os_error() == Some(1314) {
+			return;
+		}
+		panic!("could not create test link: {error}");
+	}
+
+	fs::write(outside.path().join("mod.rs"), "keep").unwrap();
+	fs::write(
+		root.join(GENERATED_FILES_MANIFEST),
+		format!("{GENERATED_MANIFEST_HEADER}linked/mod.rs\n"),
+	)
+	.unwrap();
+	for output in ["mod.rs", "linked/mod.rs"] {
+		let current = GeneratedBindings {
+			files: BTreeMap::from([(PathBuf::from(output), "new".to_owned())]),
+			included_files: Vec::new(),
+		};
+		assert_eq!(
+			current.write(root).unwrap_err().kind(),
+			std::io::ErrorKind::InvalidData
+		);
+		assert_eq!(
+			fs::read_to_string(outside.path().join("mod.rs")).unwrap(),
+			"keep"
+		);
+	}
 }
 
 #[test]

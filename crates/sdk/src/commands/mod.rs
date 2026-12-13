@@ -188,8 +188,13 @@ impl<'d> CommandContext<'d> {
 	pub fn reply(&self, message: impl Display) -> Result<(), InterfaceError> {
 		let line = line_from(message);
 		let pieces = pieces(line.as_bytes(), MAX_PRINT_LEN).map(|piece| {
-			// SAFETY: `line_from` removed every NUL.
-			unsafe { CString::from_vec_unchecked(piece.to_vec()) }
+			if piece.len() == line.count_bytes() {
+				// The common single-piece reply is already NUL-terminated.
+				Cow::Borrowed(line.as_c_str())
+			} else {
+				// SAFETY: `line_from` removed every NUL.
+				Cow::Owned(unsafe { CString::from_vec_unchecked(piece.to_vec()) })
+			}
 		});
 
 		match self.invoker {

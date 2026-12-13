@@ -19,9 +19,9 @@ version.workspace = true
 
 [build-dependencies]
 anyhow.workspace = true
-cc = "1.4.4"
+cc = "1.14.0"
 crys_bricks.workspace = true
-dotenv = "0.15.0"
+dotenvy.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
