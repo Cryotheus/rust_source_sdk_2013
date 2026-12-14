@@ -15,6 +15,17 @@ use std::ptr::null_mut;
 thread_local! {
 	/// Every call to `DispatchEffect`, in order.
 	static DISPATCHED: RefCell<Vec<Dispatched>> = const { RefCell::new(Vec::new()) };
+	static DECALS: RefCell<Vec<Decal>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Debug, PartialEq)]
+struct Decal {
+	player: c_int,
+	entity: c_int,
+	position: Vector,
+	recipient: c_int,
+	reliable: bool,
+	pushed: c_int,
 }
 
 /// The arguments `DispatchEffect` received, with the filter's recipients as
@@ -63,6 +74,7 @@ impl MockTempEntities {
 				unexpected_call as *const (),
 				|vtable| {
 					(&raw mut (*vtable).ITempEntsSystem_DispatchEffect).write(dispatch_effect);
+					(&raw mut (*vtable).ITempEntsSystem_PlayerDecal).write(player_decal);
 				},
 			)
 		};
@@ -77,6 +89,7 @@ impl MockTempEntities {
 		});
 
 		DISPATCHED.take();
+		DECALS.take();
 
 		Self {
 			_vtable: vtable,
@@ -432,6 +445,57 @@ fn particle_effects_reach_the_game_as_dispatch_particle_effect_sends_them() {
 	assert_eq!(
 		mock.system._base.m_nStatusPushed, 0,
 		"the prediction filtering is restored"
+	);
+}
+
+unsafe extern "C" fn player_decal(
+	this: *mut sys::ITempEntsSystem,
+	filter: *mut sys::IRecipientFilter,
+	_delay: f32,
+	position: *const sys::Vector,
+	player: c_int,
+	entity: c_int,
+) {
+	// SAFETY: The wrapper keeps the system, position and filter live for the call.
+	let decal = unsafe {
+		let vtable = (*filter).vtable_;
+		Decal {
+			player,
+			entity,
+			position: (*position).into(),
+			recipient: ((*vtable).IRecipientFilter_GetRecipientIndex)(filter, 0),
+			reliable: ((*vtable).IRecipientFilter_IsReliable)(filter),
+			pushed: (*this)._base.m_nStatusPushed,
+		}
+	};
+	DECALS.with_borrow_mut(|calls| calls.push(decal));
+}
+
+#[test]
+fn player_decals_use_entity_indices_and_restore_prediction() {
+	let mut mock = MockTempEntities::new();
+	mock.system._base.m_nStatusPushed = 2;
+	let effects = mock.temp_entities();
+	// SAFETY: Both mock slots stay allocated for the test.
+	let slot = |i| unsafe { Edict::from_raw(NonNull::new(edict(i)).unwrap()) };
+	let position = Vector::new(16_380.0, 16_380.0, -16_380.0);
+	let to = recipients(&[7], true);
+
+	assert!(!effects.player_decal(&to, slot(0), position, None));
+	assert!(!effects.player_decal(&to, slot(5), Vector::new(16_385.0, 0.0, 0.0), None));
+	assert!(effects.player_decal(&to, slot(5), position, None));
+	assert!(effects.player_decal(&to, slot(5), position, Some(slot(300))));
+	assert_eq!(mock.system._base.m_nStatusPushed, 2);
+	assert_eq!(
+		DECALS.take(),
+		[0, 300].map(|entity| Decal {
+			player: 5,
+			entity,
+			position,
+			recipient: 7,
+			reliable: true,
+			pushed: 3,
+		})
 	);
 }
 

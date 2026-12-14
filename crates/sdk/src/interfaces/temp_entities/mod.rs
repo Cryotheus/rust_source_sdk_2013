@@ -14,9 +14,11 @@ pub mod sparks;
 mod tests;
 
 use crate::NotThreadSafe;
+use crate::edicts::Edict;
 use crate::entities::Entity;
 use crate::math::QAngle;
 use crate::math::Vector;
+use crate::players::ABSOLUTE_PLAYER_LIMIT;
 use crate::user_messages::Recipients;
 
 use sdk_raw::interfaces::temp_entities::{
@@ -365,6 +367,48 @@ impl<'s> TempEntities<'s> {
 
 		self.dispatch_effect(recipients, PARTICLE_EFFECT, &data);
 		Ok(())
+	}
+
+	/// Sends a player's spray at a world-space point on a brush, or on the
+	/// world itself if `brush` is `None`. Pass the connected player's edict,
+	/// as clients look up the logo by player index. The decal is client-side.
+	/// Returns false for an empty filter, invalid index or a position outside
+	/// the range of Source's coordinate encoding. Dispatch does not guarantee
+	/// that clients have enabled sprays or downloaded this logo.
+	#[doc(alias("PlayerDecal", "TE_PlayerDecal"))]
+	pub fn player_decal(
+		self,
+		recipients: &Recipients,
+		player: Edict<'_>,
+		origin: Vector,
+		brush: Option<Edict<'_>>,
+	) -> bool {
+		let player = player.index();
+		if recipients.is_empty()
+			|| !(1..=ABSOLUTE_PLAYER_LIMIT).contains(&player)
+			|| !origin.is_finite()
+			|| origin.abs().max_element() > (1 << crate::bitbuf::COORD_INTEGER_BITS) as f32
+		{
+			return false;
+		}
+
+		let entity = brush.map_or(0, Edict::index);
+		let position = sys::Vector::from(origin);
+		let filter = recipients.filter();
+		let this = self.as_ptr();
+
+		// SAFETY: As in dispatch_effect, the live system uses the generated
+		// vtable, the filter and position outlive the synchronous call, and
+		// pushing prediction state prevents a cast to CRecipientFilter.
+		unsafe {
+			let pushed = &raw mut (*this)._base.m_nStatusPushed;
+			pushed.write(pushed.read() + 1);
+			vcall!(this as sys::ITempEntsSystem__bindgen_vtable => ITempEntsSystem_PlayerDecal(
+				filter.as_raw(), 0.0, &raw const position, player, entity,
+			));
+			pushed.write(pushed.read() - 1);
+		}
+		true
 	}
 
 	/// Stops every particle effect on an entity for `recipients`, as the
