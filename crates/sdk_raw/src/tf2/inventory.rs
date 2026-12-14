@@ -40,6 +40,9 @@ pub const ITEM_SIZE: usize = size_of::<sys::CEconItemView>();
 pub const ITEMS_OFFSET: usize = offset_of!(sys::CTFPlayerInventory, _base)
 	+ offset_of!(sys::CPlayerInventory, m_aInventoryItems);
 
+/// The offset of the per-class flags `CTFPlayerInventory::m_bLoadoutChanged`.
+pub const LOADOUT_CHANGED_OFFSET: usize = offset_of!(sys::CTFPlayerInventory, m_bLoadoutChanged);
+
 /// The offset of `CTFPlayerInventory::m_LoadoutItems` in the inventory.
 pub const LOADOUT_OFFSET: usize = offset_of!(sys::CTFPlayerInventory, m_LoadoutItems);
 
@@ -88,6 +91,40 @@ impl RawItem {
 			&& self.id != 0
 			&& self.id == ((self.id_high as u64) << 32 | self.id_low as u64)
 			&& self.definition != u16::MAX
+	}
+}
+
+/// Whether TF2 has marked the loadout of `class` as changed, or `None` for a
+/// class out of range or a byte that cannot represent a C++ `bool`.
+///
+/// # Safety
+///
+/// `player` is a live `CTFPlayer`, whose inventory nothing changes during the
+/// call.
+#[doc(alias("ClassLoadoutHasChanged", "m_bLoadoutChanged"))]
+pub unsafe fn class_loadout_changed(
+	player: NonNull<sys::CBaseEntity>,
+	class: usize,
+) -> Option<bool> {
+	if class >= CLASSES {
+		return None;
+	}
+
+	// SAFETY: The caller keeps the player live and its inventory unchanged.
+	// The generated array has one byte per class. Read it as a byte so any
+	// unexpected representation can be rejected before constructing a bool.
+	let flag = unsafe {
+		player
+			.as_ptr()
+			.cast::<u8>()
+			.byte_add(INVENTORY_OFFSET + LOADOUT_CHANGED_OFFSET + class)
+			.read()
+	};
+
+	match flag {
+		0 => Some(false),
+		1 => Some(true),
+		_ => None,
 	}
 }
 
