@@ -546,6 +546,9 @@ pub struct MockState {
 
 	/// `m_hOwnerEntity`, which the mock's `SetOwnerEntity` writes too.
 	pub owner: u32,
+
+	/// `m_flSimulationTime`.
+	pub simulation_time: f32,
 }
 
 /// `CBaseEntity::AcceptInput`, which records the input for [`take_inputs`]
@@ -943,7 +946,7 @@ pub fn set_solid_type(solid: sys::SolidType_t) {
 ///
 /// For tests only. They are kept apart from [`base_entity_fields`], as
 /// [`health_fields`] are.
-pub fn state_fields() -> [sys::typedescription_t; 26] {
+pub fn state_fields() -> [sys::typedescription_t; 27] {
 	let member = |name, field_type, offset: usize, size: usize| {
 		let mut member = field(name, field_type, MOCK_STATE_OFFSET + offset);
 
@@ -1113,6 +1116,12 @@ pub fn state_fields() -> [sys::typedescription_t; 26] {
 			sys::_fieldtypes_FIELD_EHANDLE,
 			offset_of!(MockState, owner),
 			int,
+		),
+		member(
+			c"m_flSimulationTime",
+			sys::_fieldtypes_FIELD_TIME,
+			offset_of!(MockState, simulation_time),
+			size_of::<f32>(),
 		),
 	]
 }

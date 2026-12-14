@@ -96,6 +96,10 @@ static MOVE_PARENT: BaseField<EntityHandle> =
 /// `m_MoveType`, the `MoveType` key value.
 static MOVE_TYPE: BaseField<u8> = BaseField::new(c"m_MoveType", sys::_fieldtypes_FIELD_CHARACTER);
 
+/// The simulation time in seconds, before the send proxy encodes it in ticks.
+static SIMULATION_TIME: BaseField<f32> =
+	BaseField::new(c"m_flSimulationTime", sys::_fieldtypes_FIELD_TIME);
+
 bitflags::bitflags! {
 	/// An entity's engine flags (`m_iEFlags`), the `EFL_*` values from
 	/// `game/shared/shareddefs.h`, which the game keeps of the entity's state
@@ -1210,6 +1214,21 @@ impl<'s> Entity<'s> {
 	#[doc(alias("SetGravity", "m_flGravity"))]
 	pub fn set_gravity(self, engine: ValveEngine<'_>, gravity: f32) -> Result<(), FieldError> {
 		GRAVITY.write(engine, self, gravity)
+	}
+
+	/// Sets the time in seconds that clients interpolate the entity's movement
+	/// from, recording the change for networking. A temporary move can restore
+	/// the previous time after putting the entity back.
+	#[doc(alias("SetSimulationTime", "m_flSimulationTime"))]
+	pub fn set_simulation_time(self, engine: ValveEngine<'_>, time: f32) -> Result<(), FieldError> {
+		SIMULATION_TIME.write(engine, self, time)
+	}
+
+	/// The entity's simulation time in seconds, which clients use to
+	/// interpolate its movements.
+	#[doc(alias("GetSimulationTime", "m_flSimulationTime"))]
+	pub fn simulation_time(self) -> Result<f32, FieldError> {
+		SIMULATION_TIME.read(self)
 	}
 }
 

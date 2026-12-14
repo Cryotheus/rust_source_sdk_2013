@@ -326,6 +326,23 @@ fn move_types_convert_both_ways() {
 }
 
 #[test]
+fn simulation_time_is_restored_in_seconds_on_the_base_entity() {
+	let mut mock = MockEntity::new(5);
+	let engine = change_tracking_engine();
+
+	set_datamap(state_maps(vec![(c"CDynamicProp", vec![])]));
+	mock.state().simulation_time = 123.75;
+	let saved = mock.entity().simulation_time().unwrap();
+	assert_eq!(saved, 123.75);
+
+	// The game advances the time as it moves the entity.
+	mock.state().simulation_time = 124.125;
+	assert_eq!(mock.entity().simulation_time(), Ok(124.125));
+	mock.entity().set_simulation_time(engine, saved).unwrap();
+	assert_eq!(mock.state().simulation_time, 123.75);
+}
+
+#[test]
 fn physics_objects_are_found_through_the_datamap() {
 	let mut mock = MockEntity::new(5);
 	let mut object = 0_u8;
