@@ -62,6 +62,22 @@ impl<'s> PlayerInventory<'s> {
 		Ok(Self { player })
 	}
 
+	/// Whether TF2 has marked the player's loadout for `class` as changed
+	/// since it last cleared the change flags. Reading it leaves the flag set.
+	///
+	/// Fails with [`InventoryError::UnsupportedLayout`] if the flag does not
+	/// read as a boolean.
+	#[doc(alias("ClassLoadoutHasChanged", "m_bLoadoutChanged"))]
+	pub fn class_loadout_changed(self, class: PlayerClass) -> Result<bool, InventoryError> {
+		let class =
+			usize::try_from(class.to_raw()).map_err(|_| InventoryError::UnsupportedLayout)?;
+
+		// SAFETY: The wrapper checked for a live CTFPlayer. The inventory
+		// cannot change during this main-thread read, which makes no game calls.
+		unsafe { raw::class_loadout_changed(self.raw(), class) }
+			.ok_or(InventoryError::UnsupportedLayout)
+	}
+
 	/// The item the player equipped for `class` in `position`, or `None` if
 	/// they equipped none of their own there, so that the class's stock item
 	/// goes there, or the inventory lacks the item they equipped, as an
