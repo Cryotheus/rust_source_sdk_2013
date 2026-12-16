@@ -138,3 +138,24 @@ fn unavailable_item_type_layout_fails_without_reading_native_memory() {
 		);
 	}
 }
+
+#[test]
+fn merged_weapon_slots_use_the_class_override() {
+	let weapon_position = |default, usage| super::weapon_position(slot_name(default, usage));
+	assert_eq!(slot_name(c"action", c"1"), c"action");
+	assert_eq!(slot_name(c"action", c"pda2"), c"pda2");
+	assert_eq!(
+		weapon_position(c"primary", c"1"),
+		Some(LoadoutPosition::Primary)
+	);
+	assert_eq!(
+		weapon_position(c"secondary", c"1"),
+		Some(LoadoutPosition::Secondary)
+	);
+	assert_eq!(
+		weapon_position(c"primary", c"secondary"),
+		Some(LoadoutPosition::Secondary)
+	);
+	assert_eq!(weapon_position(c"misc", c"1"), None);
+	assert_eq!(weapon_position(c"primary", c"unknown"), None);
+}

@@ -332,6 +332,49 @@ struct Details {
 	holiday: Option<&'static CStr>,
 }
 
+/// A weapon as equipped by one class, read from TF2's merged definition.
+/// These strings belong to the current game callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeaponDefinition<'s> {
+	/// Entity class after TF2's class-specific translations.
+	pub item_class: &'s CStr,
+	/// The slot used by this class.
+	pub position: LoadoutPosition,
+	/// Both static_attrs and attributes, by schema name and original text.
+	/// This excludes attributes of an individual inventory item.
+	pub attributes: Vec<(&'s CStr, &'s CStr)>,
+}
+
+fn class_slot<'a>(item: KeyValues<'a>, class: PlayerClass) -> Option<&'a CStr> {
+	let usage = item
+		.find_key(c"used_by_classes")?
+		.find_key(class_usage(class))?
+		.string()?;
+	let default = item.find_key(c"item_slot")?.string()?;
+	Some(slot_name(default, usage))
+}
+
+fn slot_name<'a>(default: &'a CStr, usage: &'a CStr) -> &'a CStr {
+	if usage.to_bytes().starts_with(b"1") {
+		default
+	} else {
+		usage
+	}
+}
+
+fn weapon_position(slot: &CStr) -> Option<LoadoutPosition> {
+	match slot.to_bytes().to_ascii_lowercase().as_slice() {
+		b"primary" => Some(LoadoutPosition::Primary),
+		b"secondary" => Some(LoadoutPosition::Secondary),
+		b"melee" => Some(LoadoutPosition::Melee),
+		b"utility" => Some(LoadoutPosition::Utility),
+		b"building" => Some(LoadoutPosition::Building),
+		b"pda" => Some(LoadoutPosition::Pda),
+		b"pda2" => Some(LoadoutPosition::Pda2),
+		_ => None,
+	}
+}
+
 /// One of the item schema's definitions, scoped to one engine callback: the
 /// schema frees its definitions when the game applies a newer one.
 #[doc(alias("CEconItemDefinition"))]
@@ -959,6 +1002,85 @@ impl<'s> ItemSchema<'s> {
 		}
 
 		Ok(schema)
+	}
+
+	fn merged_keys(
+		server: Server<'s>,
+		index: ItemDefinitionIndex,
+	) -> Result<Option<KeyValues<'s>>, ItemSchemaError> {
+		let schema = Self::with_checked_models(server)?;
+		let Some(definition) = schema.find(index.get())? else {
+			return Ok(None);
+		};
+		// SAFETY: As for player_model, these are the schema's checked keys
+		// for this definition, kept through the callback.
+		let item = unsafe { definition.key_values(index.get()) }
+			.ok_or(ItemSchemaError::UnsupportedLayout)?;
+		Ok(Some(item))
+	}
+
+	/// Whether the running schema puts this item in this class's action
+	/// slot. An absent item or a class that cannot equip it returns false.
+	pub fn is_action_item(
+		server: Server<'s>,
+		index: ItemDefinitionIndex,
+		class: PlayerClass,
+	) -> Result<bool, ItemSchemaError> {
+		Ok(Self::merged_keys(server, index)?
+			.and_then(|item| class_slot(item, class))
+			.is_some_and(|slot| slot.to_bytes().eq_ignore_ascii_case(b"action")))
+	}
+
+	/// Read the running game's prefab-expanded weapon keys. Like
+	/// [Self::player_model], this checks the key-value layout independently
+	/// of the native catalog, its sorted map and unrelated definition fields.
+	/// Returns None for an unknown item or one without a weapon slot for this
+	/// class. Never return an incomplete list of gameplay attributes.
+	pub fn weapon_definition(
+		server: Server<'s>,
+		index: ItemDefinitionIndex,
+		class: PlayerClass,
+	) -> Result<Option<WeaponDefinition<'s>>, ItemSchemaError> {
+		let Some(item) = Self::merged_keys(server, index)? else {
+			return Ok(None);
+		};
+		let Some(position) = class_slot(item, class).and_then(weapon_position) else {
+			return Ok(None);
+		};
+		let Some(item_class) = item
+			.find_key(c"item_class")
+			.and_then(KeyValues::string)
+			.filter(|name| !name.is_empty())
+			.and_then(|name| class_item_class(name, class))
+		else {
+			return Ok(None);
+		};
+		let mut attributes = Vec::new();
+		for group in item.sub_keys() {
+			let key = group
+				.name()
+				.ok_or(ItemSchemaError::UnsupportedLayout)?
+				.to_bytes();
+			let nested = key.eq_ignore_ascii_case(b"attributes");
+			if !nested && !key.eq_ignore_ascii_case(b"static_attrs") {
+				continue;
+			}
+			for entry in group.sub_keys() {
+				let name = entry.name().ok_or(ItemSchemaError::UnsupportedLayout)?;
+				let value = if nested {
+					entry.find_key(c"value").and_then(KeyValues::string)
+				} else {
+					entry.string()
+				}
+				.ok_or(ItemSchemaError::UnsupportedLayout)?;
+				attributes.push((name, value));
+			}
+		}
+		Ok(Some(WeaponDefinition {
+			item_class,
+			position,
+			attributes,
+		}))
 	}
 
 	/// The model the items of the definition `index` show on a player of
