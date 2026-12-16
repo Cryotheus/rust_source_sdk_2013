@@ -30,6 +30,14 @@
 //! entities and baselines, is left as it is, or runs the handlers with no
 //! viewer.
 //!
+//! # SourceTV
+//!
+//! SourceTV's relay writes the frames it keeps late, by `tv_delay`, through
+//! the same calls, with no viewer, while a slot covers what an edict holds
+//! now. An entity covered with its class ([`cover_class`]) is changed only in
+//! writes of that class, and a slot's key ([`add_many_keyed`]) tells its
+//! handler which entity of the class the frame holds.
+//!
 //! # Sending anew
 //!
 //! The engine writes nothing for an entity whose packed state did not change
@@ -44,6 +52,10 @@
 //! worker threads, so they are [`Send`] and [`Sync`]. Installing, adding and
 //! removing happen on the main thread, which never runs while the engine
 //! writes snapshots on other threads.
+
+#[cfg(test)]
+#[path = "../../tests/net/per_viewer/coverage.rs"]
+mod tests;
 
 mod state;
 
@@ -67,6 +79,7 @@ use std::cell::Cell;
 use std::ffi::{c_int, c_void};
 use std::io;
 use std::mem::{self, offset_of};
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
 use std::slice;
@@ -274,8 +287,16 @@ struct PropTypeFns {
 	skip_prop: SkipPropFn,
 }
 
-/// A slot's properties, in the order [`add_many`] was given them.
-struct Props(Box<[*const sys::SendProp]>);
+/// A slot's properties, in the order [`add_many_keyed`] was given them, and
+/// its key.
+struct Props {
+	/// The properties written.
+	list: Box<[*const sys::SendProp]>,
+
+	/// The property whose packed value each write tells the handler
+	/// ([`ViewerCall::key_int`]), searched for after the others, or null.
+	key: *const sys::SendProp,
+}
 
 /// A state with a property's value spliced in, and the properties to write.
 struct Rewritten {
@@ -300,6 +321,10 @@ struct Slot {
 
 	/// The edicts covered, one bit each.
 	entities: [AtomicU64; ENTITY_WORDS],
+
+	/// The table of the class each edict covered was covered as, or null for
+	/// any class, by edict index (see [`cover_class`]).
+	classes: [AtomicPtr<sys::SendTable>; MAX_EDICTS as usize],
 
 	/// The tables whose flattened properties the slot's were found in.
 	tables: [TableTargets; TABLE_CACHE],
@@ -392,12 +417,41 @@ pub struct ViewerCall {
 
 	/// Where the property's packed value ends in [`Self::packed`], in bits.
 	pub packed_end: usize,
+
+	/// The packed value of the slot's key ([`add_many_keyed`]) in the state
+	/// the engine packed, before any slot changed it, decoded as
+	/// [`Self::packed_int`] decodes: `None` for a slot without a key, or a
+	/// class or state that does not send it.
+	pub key_int: Option<i32>,
 }
 
 thread_local! {
 	/// The entity index of the player of the client whose update this thread
 	/// writes, or 0.
 	static VIEWER: Cell<c_int> = const { Cell::new(0) };
+}
+
+impl Props {
+	/// The property at `position` of those searched ([`Self::searched`]).
+	fn at(&self, position: u32) -> Option<*const sys::SendProp> {
+		let position = position as usize;
+
+		match self.list.get(position) {
+			Some(&prop) => Some(prop),
+			None => (position == self.list.len() && !self.key.is_null()).then_some(self.key),
+		}
+	}
+
+	/// The properties to search a table for: those written, then the key.
+	fn searched(&self) -> Vec<*const sys::SendProp> {
+		let mut searched = self.list.to_vec();
+
+		if !self.key.is_null() {
+			searched.push(self.key);
+		}
+
+		searched
+	}
 }
 
 impl Slot {
@@ -407,6 +461,7 @@ impl Slot {
 			handler: AtomicPtr::new(ptr::null_mut()),
 			generation: AtomicUsize::new(0),
 			entities: [const { AtomicU64::new(0) }; ENTITY_WORDS],
+			classes: [const { AtomicPtr::new(ptr::null_mut()) }; MAX_EDICTS as usize],
 			tables: [const { TableTargets::new() }; TABLE_CACHE],
 		}
 	}
@@ -416,6 +471,19 @@ impl Slot {
 		self.entities
 			.get(index / 64)
 			.is_some_and(|word| word.load(Ordering::Relaxed) & (1 << (index % 64)) != 0)
+	}
+
+	/// Whether the slot covers the entity at an edict index that a write sends
+	/// with `table`: of the class it was covered as, if [`cover_class`] gave
+	/// one. SourceTV writes its frames late, by `tv_delay`, while the slot
+	/// covers what is at the index now, which may be another entity.
+	fn covers_write(&self, index: usize, table: *const sys::SendTable) -> bool {
+		self.covers(index)
+			&& self.classes.get(index).is_some_and(|class| {
+				let class = class.load(Ordering::Relaxed);
+
+				class.is_null() || class.cast_const() == table
+			})
 	}
 
 	/// Forgets the tables searched.
@@ -449,12 +517,12 @@ impl Slot {
 	///
 	/// The slot may not be removed while the slice is used: a write may use
 	/// it while it runs, and the main thread outside writes.
-	unsafe fn props(&self) -> Option<&[*const sys::SendProp]> {
+	unsafe fn props(&self) -> Option<&Props> {
 		let props = self.props.load(Ordering::Acquire);
 
 		// SAFETY: `add_many` leaked the box, which `remove` frees only while no
 		// write runs, and the caller does not remove the slot meanwhile.
-		(!props.is_null()).then(|| unsafe { &*(*props).0 })
+		(!props.is_null()).then(|| unsafe { &*props })
 	}
 
 	/// Where the slot's properties, `props`, lie in `table`'s flattened
@@ -464,11 +532,7 @@ impl Slot {
 	///
 	/// `table` must be a live table the engine precalculated, and the slot may
 	/// not be removed while the targets are used.
-	unsafe fn targets(
-		&self,
-		table: *const sys::SendTable,
-		props: &[*const sys::SendProp],
-	) -> Cow<'_, [Target]> {
+	unsafe fn targets(&self, table: *const sys::SendTable, props: &Props) -> Cow<'_, [Target]> {
 		let table_mut = table.cast_mut();
 
 		for entry in &self.tables {
@@ -504,7 +568,9 @@ impl Slot {
 				}
 
 				// SAFETY: As the caller promises.
-				let targets = Box::into_raw(Box::new(unsafe { search_targets(table, props) }));
+				let targets = Box::into_raw(Box::new(unsafe {
+					search_targets(table, &props.searched())
+				}));
 
 				entry.targets.store(targets, Ordering::Release);
 
@@ -514,7 +580,7 @@ impl Slot {
 		}
 
 		// SAFETY: As the caller promises.
-		Cow::Owned(unsafe { search_targets(table, props) })
+		Cow::Owned(unsafe { search_targets(table, &props.searched()) })
 	}
 }
 
@@ -550,37 +616,12 @@ impl ViewerCall {
 			return None;
 		}
 
-		// SAFETY: The engine's flattened properties are live statics, read
-		// without references.
-		let (kind, flags, bits) = unsafe {
-			(
-				(&raw const (*self.prop).m_Type).read(),
-				(&raw const (*self.prop).m_Flags).read(),
-				(&raw const (*self.prop).m_nBits).read(),
-			)
-		};
-
-		if kind != sys::SendPropType_DPT_Int {
-			return None;
-		}
-
-		let width = if (1..=32).contains(&bits) {
-			bits as u32
-		} else {
-			32
-		};
-
 		// SAFETY: As the caller promises, the packed state lives while the
 		// handler runs.
 		let data = unsafe { slice::from_raw_parts(self.packed, self.packed_bytes) };
 
-		state::decode_int(
-			data,
-			self.packed_start..self.packed_end,
-			width,
-			flags & SPROP_UNSIGNED != 0,
-			flags & SPROP_NORMAL != 0,
-		)
+		// SAFETY: The engine's flattened properties are live statics.
+		unsafe { decode_prop_int(self.prop, data, self.packed_start..self.packed_end) }
 	}
 
 	/// The properties the engine writes, as [`Self::written`] lists them.
@@ -648,8 +689,40 @@ pub unsafe fn add_many(
 	props: &[NonNull<sys::SendProp>],
 	handler: Box<ViewerHandler>,
 ) -> Result<SlotId, AddError> {
+	// SAFETY: As the caller promises.
+	unsafe { add_many_keyed(props, None, handler) }
+}
+
+/// Gives `props` per-client values through one slot, as [`add_many`] does,
+/// and tells `handler` for each write the packed value of the integer
+/// property `key` in the entity's state ([`ViewerCall::key_int`]), such as
+/// its model, by which a handler can tell the entity it was covered for from
+/// another at the same edict in a frame SourceTV writes late.
+///
+/// Fails as [`add_many`] does, and with [`AddError::NotAValue`] if `key` is
+/// not an integer property.
+///
+/// # Safety
+///
+/// As for [`add_many`], and `key` must point to a live `SendProp` of the
+/// loaded game DLL, which stays allocated until the slot is removed.
+pub unsafe fn add_many_keyed(
+	props: &[NonNull<sys::SendProp>],
+	key: Option<NonNull<sys::SendProp>>,
+	handler: Box<ViewerHandler>,
+) -> Result<SlotId, AddError> {
 	if props.is_empty() {
 		return Err(AddError::NotAValue);
+	}
+
+	if let Some(key) = key {
+		// SAFETY: As the caller promises, the key is live, and its field read
+		// without a reference.
+		let kind = unsafe { (&raw const (*key.as_ptr()).m_Type).read() };
+
+		if kind != sys::SendPropType_DPT_Int {
+			return Err(AddError::NotAValue);
+		}
 	}
 
 	for (index, prop) in props.iter().enumerate() {
@@ -676,7 +749,7 @@ pub unsafe fn add_many(
 			.any(|other| other.as_ptr().cast_const() == prop)
 			|| SLOTS
 				.iter()
-				.any(|slot| unsafe { slot.props() }.is_some_and(|held| held.contains(&prop)));
+				.any(|slot| unsafe { slot.props() }.is_some_and(|held| held.list.contains(&prop)));
 
 		if held {
 			return Err(AddError::AlreadyAdded);
@@ -693,16 +766,21 @@ pub unsafe fn add_many(
 		word.store(0, Ordering::Relaxed);
 	}
 
+	for class in &slot.classes {
+		class.store(ptr::null_mut(), Ordering::Relaxed);
+	}
+
 	// SAFETY: As the caller promises, the engine writes no snapshot.
 	unsafe { slot.forget_tables() };
 
 	let generation = slot.generation.fetch_add(1, Ordering::AcqRel) + 1;
-	let props = Props(
-		props
+	let props = Props {
+		list: props
 			.iter()
 			.map(|prop| prop.as_ptr().cast_const())
 			.collect(),
-	);
+		key: key.map_or(ptr::null(), |key| key.as_ptr().cast_const()),
+	};
 
 	slot.handler
 		.store(Box::into_raw(Box::new(handler)), Ordering::Release);
@@ -761,11 +839,59 @@ unsafe fn call_patch(
 	Ok((patch, stub, original))
 }
 
+/// Covers the entity at an edict index for the writes that send it with
+/// `table`, its class's table, only, and returns whether that changed whether
+/// the slot covers the index. A frame SourceTV writes late, which holds an
+/// entity of another class at the index, is written as the engine packed it.
+/// Does nothing for a slot removed since, or an index past the edict table.
+pub fn cover_class(id: SlotId, index: usize, table: *const sys::SendTable) -> bool {
+	set_coverage(id, index, true, table)
+}
+
 /// Whether the slot `id` names covers the entity at an edict index.
 pub fn covers(id: SlotId, index: usize) -> bool {
 	SLOTS
 		.get(id.index)
 		.is_some_and(|slot| slot.holds(id) && slot.covers(index))
+}
+
+/// The value of the integer property `prop` at `range` of `data`, a packed
+/// state, as [`ViewerCall::packed_int`] decodes it.
+///
+/// # Safety
+///
+/// `prop` must be a live property.
+unsafe fn decode_prop_int(
+	prop: *const sys::SendProp,
+	data: &[u8],
+	range: Range<usize>,
+) -> Option<i32> {
+	// SAFETY: As the caller promises; the fields are read without references.
+	let (kind, flags, bits) = unsafe {
+		(
+			(&raw const (*prop).m_Type).read(),
+			(&raw const (*prop).m_Flags).read(),
+			(&raw const (*prop).m_nBits).read(),
+		)
+	};
+
+	if kind != sys::SendPropType_DPT_Int {
+		return None;
+	}
+
+	let width = if (1..=32).contains(&bits) {
+		bits as u32
+	} else {
+		32
+	};
+
+	state::decode_int(
+		data,
+		range,
+		width,
+		flags & SPROP_UNSIGNED != 0,
+		flags & SPROP_NORMAL != 0,
+	)
 }
 
 /// Drops a panic's payload, whose own drop may panic too.
@@ -988,6 +1114,10 @@ pub unsafe fn remove(id: SlotId) {
 		word.store(0, Ordering::Relaxed);
 	}
 
+	for class in &slot.classes {
+		class.store(ptr::null_mut(), Ordering::Relaxed);
+	}
+
 	// SAFETY: As the caller promises, the engine writes no snapshot.
 	unsafe { slot.forget_tables() };
 
@@ -1042,7 +1172,10 @@ unsafe fn rewrite(
 ) -> Option<Rewritten> {
 	let entity = usize::try_from(object_id).ok()?;
 
-	if table.is_null() || state.is_null() || !SLOTS.iter().any(|slot| slot.covers(entity)) {
+	if table.is_null()
+		|| state.is_null()
+		|| !SLOTS.iter().any(|slot| slot.covers_write(entity, table))
+	{
 		return None;
 	}
 
@@ -1066,7 +1199,7 @@ unsafe fn rewrite(
 	let mut spliced: Option<(Vec<u32>, usize)> = None;
 	let mut written: Option<Vec<c_int>> = None;
 
-	for slot in SLOTS.iter().filter(|slot| slot.covers(entity)) {
+	for slot in SLOTS.iter().filter(|slot| slot.covers_write(entity, table)) {
 		let handler = slot.handler.load(Ordering::Acquire);
 
 		// SAFETY: `remove` runs only while no write does.
@@ -1085,6 +1218,28 @@ unsafe fn rewrite(
 		if targets.is_empty() {
 			continue;
 		}
+
+		// The key is read from the state the engine packed, which no slot
+		// changed yet.
+		let key_int = targets
+			.iter()
+			.find(|target| {
+				!slot_props.key.is_null() && slot_props.at(target.prop) == Some(slot_props.key)
+			})
+			.and_then(|target| {
+				// SAFETY: The table is precalculated, and the state padded to
+				// words.
+				let range =
+					state::find_values(packed, bits, &[target.flat], |index, position| unsafe {
+						skip_value(table, index, packed, bits, position)
+					})
+					.pop()
+					.flatten()?;
+
+				// SAFETY: The key is a live property, as `add_many_keyed`'s
+				// caller promised.
+				unsafe { decode_prop_int(slot_props.key, packed, range) }
+			});
 
 		let words;
 		let (data, data_bits) = match &spliced {
@@ -1114,7 +1269,7 @@ unsafe fn rewrite(
 				continue;
 			};
 
-			let Some(&prop) = slot_props.get(target.prop as usize) else {
+			let Some(&prop) = slot_props.list.get(target.prop as usize) else {
 				continue;
 			};
 
@@ -1141,6 +1296,7 @@ unsafe fn rewrite(
 				packed_bytes: data.len(),
 				packed_start: range.start,
 				packed_end: range.end,
+				key_int,
 			};
 
 			// SAFETY: `add_many` leaked the box, which `remove` frees only while
@@ -1248,27 +1404,41 @@ unsafe fn search_targets(
 		.collect()
 }
 
-/// Covers or uncovers the entity at an edict index, and returns whether that
-/// changed it. Does nothing for a slot removed since, or an index past the
-/// edict table.
-pub fn set_entity(id: SlotId, index: usize, covered: bool) -> bool {
-	let Some(word) = SLOTS
-		.get(id.index)
-		.filter(|slot| slot.holds(id))
-		.and_then(|slot| slot.entities.get(index / 64))
-	else {
+/// Covers the entity at an edict index for writes of `table`, or of any class
+/// for null, or uncovers it, and returns whether the slot's coverage of the
+/// index changed.
+fn set_coverage(id: SlotId, index: usize, covered: bool, table: *const sys::SendTable) -> bool {
+	let Some(slot) = SLOTS.get(id.index).filter(|slot| slot.holds(id)) else {
+		return false;
+	};
+	let (Some(word), Some(class)) = (slot.entities.get(index / 64), slot.classes.get(index)) else {
 		return false;
 	};
 
 	let bit = 1 << (index % 64);
 
+	// The class is set first, so that a write on another thread that sees
+	// the entity covered sees its class.
 	let previous = if covered {
-		word.fetch_or(bit, Ordering::Relaxed)
+		class.store(table.cast_mut(), Ordering::Release);
+		word.fetch_or(bit, Ordering::AcqRel)
 	} else {
-		word.fetch_and(!bit, Ordering::Relaxed)
+		let previous = word.fetch_and(!bit, Ordering::AcqRel);
+		class.store(ptr::null_mut(), Ordering::Release);
+		previous
 	};
 
 	(previous & bit != 0) != covered
+}
+
+/// Covers or uncovers the entity at an edict index, whatever its class, and
+/// returns whether that changed it. Does nothing for a slot removed since, or
+/// an index past the edict table.
+///
+/// SourceTV writes its frames late, by `tv_delay`, when the slot may cover
+/// another entity at the index: prefer [`cover_class`].
+pub fn set_entity(id: SlotId, index: usize, covered: bool) -> bool {
+	set_coverage(id, index, covered, ptr::null())
 }
 
 /// Skips the value of the property at flattened `index` of `table`, which
@@ -1367,8 +1537,8 @@ unsafe extern "C" fn write_all_delta_props(
 	object_id: c_int,
 	out: *mut sys::bf_write,
 ) -> c_int {
-	let covered =
-		usize::try_from(object_id).is_ok_and(|entity| SLOTS.iter().any(|slot| slot.covers(entity)));
+	let covered = usize::try_from(object_id)
+		.is_ok_and(|entity| SLOTS.iter().any(|slot| slot.covers_write(entity, table)));
 
 	if !covered {
 		// SAFETY: `install` stored `SendTable_WriteAllDeltaProps`, and the

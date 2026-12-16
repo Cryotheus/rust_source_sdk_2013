@@ -38,6 +38,18 @@
 //! callback when a write carries any of them, or brings the entity into the
 //! client's view, so that it can send the value such setups should see.
 //!
+//! # SourceTV
+//!
+//! SourceTV writes the frames it keeps late, by `tv_delay` (30 seconds by
+//! default), with no viewer ([`Viewed::viewer`]), while an override covers
+//! what an edict holds now: the frame may hold another entity there, which
+//! the game freed and gave the edict again meanwhile. An entity covered by
+//! [`PerViewerOverride::cover`] is changed only in writes of its class; one
+//! covered by [`PerViewerOverride::set_entity`], in writes of any. Within the
+//! class, a [key](PerViewerOverride::install_many_keyed), such as the model,
+//! tells the callback which entity the frame holds. Values a callback reads
+//! from its tables are those of now, not of the frame.
+//!
 //! # Restoring
 //!
 //! Dropping the last override undoes the patches. A plugin drops its
@@ -46,8 +58,10 @@
 use crate::NotThreadSafe;
 use crate::Server;
 use crate::datatables::{PropKind, SendProp};
+use crate::entities::Entity;
 use crate::send_proxies::SentValue;
 use sdk_raw::net::per_viewer::{self as raw, AddError, InstallError, SlotId, ViewerCall};
+use std::ffi::c_int;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::ptr::NonNull;
@@ -126,38 +140,14 @@ impl PerViewerOverride {
 		Self::install_with_triggers(server, prop, &[], callback)
 	}
 
-	/// Gives several properties per-client values through one override,
-	/// which takes one of the [`MAX_PER_VIEWER_PROPS`] slots: for each update
-	/// a client receives of an entity the override covers, every one of
-	/// `props` its class sends is written, with what `callback` returns for it,
-	/// which [`Viewed::target`] tells apart, or the packed value for `None`.
-	///
-	/// A property that a class's table nests several times, as the fields of
-	/// `DT_Animationlayer` nest once for each of `m_AnimOverlay`'s layers, is
-	/// written at each place, which [`Viewed::occurrence`] tells apart, in the
-	/// order the engine flattens the table. For an integer,
-	/// [`Viewed::packed_int`] gives the value written at that place, so a
-	/// callback can map values without knowing the place.
-	///
-	/// Fails as [`Self::install`] does, for any of the properties, and if
-	/// `props` is empty or holds one property twice.
-	pub fn install_many<F>(
-		server: Server<'_>,
-		props: &[SendProp<'_>],
-		callback: F,
-	) -> Result<Self, PerViewerError>
-	where
-		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
-	{
-		Self::install_many_with_triggers(server, props, &[], callback)
-	}
-
 	/// Installs as [`Self::install_many`] does, with `triggers` as
-	/// [`Self::install_with_triggers`] takes them.
-	pub fn install_many_with_triggers<F>(
+	/// [`Self::install_with_triggers`] takes them, and `key` as
+	/// [`Self::install_many_keyed`] takes it.
+	fn install_any<F>(
 		server: Server<'_>,
 		props: &[SendProp<'_>],
 		triggers: &[SendProp<'_>],
+		key: Option<SendProp<'_>>,
 		callback: F,
 	) -> Result<Self, PerViewerError>
 	where
@@ -182,6 +172,15 @@ impl PerViewerOverride {
 
 		if props.is_empty() {
 			return Err(PerViewerError::NoProps);
+		}
+
+		if let Some(key) = key
+			&& key.kind() != PropKind::Int
+		{
+			return Err(PerViewerError::NotAValue {
+				name: key.name().to_string_lossy().into_owned(),
+				kind: key.kind(),
+			});
 		}
 
 		let mut kinds = Vec::with_capacity(props.len());
@@ -237,6 +236,7 @@ impl PerViewerOverride {
 				occurrence: usize::try_from(call.occurrence).unwrap_or(0),
 				// SAFETY: As above.
 				packed_int: unsafe { call.packed_int() },
+				key_int: call.key_int,
 			};
 
 			match callback(viewed) {
@@ -256,27 +256,94 @@ impl PerViewerOverride {
 			.map(|prop| NonNull::new(prop.as_ptr()).expect("a send property is never null"))
 			.collect::<Vec<_>>();
 
-		// SAFETY: The properties are the game DLL's send tables', which are
-		// statics, and this is the main thread, as above. The handler writes
-		// only a value of each property's type, and a `'static` string.
-		let id = unsafe { raw::add_many(&raw_props, Box::new(handler)) }.map_err(|error| {
-			if !raw::any_added() {
-				// SAFETY: As above.
-				let _ = unsafe { raw::uninstall() };
-			}
+		let raw_key =
+			key.map(|key| NonNull::new(key.as_ptr()).expect("a send property is never null"));
 
-			match error {
-				AddError::NotAValue => PerViewerError::NoProps,
-				AddError::AlreadyAdded => PerViewerError::AlreadyOverridden { name: names() },
-				AddError::Full => PerViewerError::Full,
-			}
-		})?;
+		// SAFETY: The properties and the key are the game DLL's send tables',
+		// which are statics, and this is the main thread, as above. The handler
+		// writes only a value of each property's type, and a `'static` string.
+		let id = unsafe { raw::add_many_keyed(&raw_props, raw_key, Box::new(handler)) }.map_err(
+			|error| {
+				if !raw::any_added() {
+					// SAFETY: As above.
+					let _ = unsafe { raw::uninstall() };
+				}
+
+				match error {
+					AddError::NotAValue => PerViewerError::NoProps,
+					AddError::AlreadyAdded => PerViewerError::AlreadyOverridden { name: names() },
+					AddError::Full => PerViewerError::Full,
+				}
+			},
+		)?;
 
 		Ok(Self {
 			id,
 			prop: raw_props[0],
 			_not_thread_safe: PhantomData,
 		})
+	}
+
+	/// Gives several properties per-client values through one override,
+	/// which takes one of the [`MAX_PER_VIEWER_PROPS`] slots: for each update
+	/// a client receives of an entity the override covers, every one of
+	/// `props` its class sends is written, with what `callback` returns for it,
+	/// which [`Viewed::target`] tells apart, or the packed value for `None`.
+	///
+	/// A property that a class's table nests several times, as the fields of
+	/// `DT_Animationlayer` nest once for each of `m_AnimOverlay`'s layers, is
+	/// written at each place, which [`Viewed::occurrence`] tells apart, in the
+	/// order the engine flattens the table. For an integer,
+	/// [`Viewed::packed_int`] gives the value written at that place, so a
+	/// callback can map values without knowing the place.
+	///
+	/// Fails as [`Self::install`] does, for any of the properties, and if
+	/// `props` is empty or holds one property twice.
+	pub fn install_many<F>(
+		server: Server<'_>,
+		props: &[SendProp<'_>],
+		callback: F,
+	) -> Result<Self, PerViewerError>
+	where
+		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
+	{
+		Self::install_many_with_triggers(server, props, &[], callback)
+	}
+
+	/// Installs as [`Self::install_many`] does, and has [`Viewed::key_int`] tell
+	/// the callback the packed value of the integer property `key` in the state
+	/// the engine packed of the entity written, such as its model
+	/// (`m_nModelIndex`).
+	///
+	/// SourceTV writes its frames late, by `tv_delay`, when the edict covered may
+	/// hold another entity than it did in the frame: the key tells the entity
+	/// covered from others of its class there.
+	///
+	/// Fails as [`Self::install_many`] does, and if `key` is not an integer.
+	pub fn install_many_keyed<F>(
+		server: Server<'_>,
+		props: &[SendProp<'_>],
+		key: SendProp<'_>,
+		callback: F,
+	) -> Result<Self, PerViewerError>
+	where
+		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
+	{
+		Self::install_any(server, props, &[], Some(key), callback)
+	}
+
+	/// Installs as [`Self::install_many`] does, with `triggers` as
+	/// [`Self::install_with_triggers`] takes them.
+	pub fn install_many_with_triggers<F>(
+		server: Server<'_>,
+		props: &[SendProp<'_>],
+		triggers: &[SendProp<'_>],
+		callback: F,
+	) -> Result<Self, PerViewerError>
+	where
+		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
+	{
+		Self::install_any(server, props, triggers, None, callback)
 	}
 
 	/// Installs as [`Self::install`] does, and has [`Viewed::triggered`] tell
@@ -293,6 +360,39 @@ impl PerViewerOverride {
 		F: Fn(Viewed) -> Option<SentValue<'static>> + Send + Sync + 'static,
 	{
 		Self::install_many_with_triggers(server, &[prop], triggers, callback)
+	}
+
+	/// Covers `entity` for the writes of its class only, and returns whether that
+	/// changed whether the override covers its edict index, or `false` if its
+	/// edict or class cannot be read, when it is not covered.
+	///
+	/// SourceTV writes its frames late, by `tv_delay`, when the edict may hold
+	/// another entity than it did in the frame: one of another class there is
+	/// written as the engine packed it. Uncover the entity with
+	/// [`Self::set_entity`] as it is removed.
+	pub fn cover(&self, entity: Entity<'_>) -> bool {
+		let Some(index) = entity
+			.edict()
+			.and_then(|edict| usize::try_from(edict.index()).ok())
+		else {
+			return false;
+		};
+		let Some(table) = entity.server_class().and_then(|class| class.table()) else {
+			return false;
+		};
+
+		raw::cover_class(self.id, index, table.as_ptr())
+	}
+
+	/// Covers the entity at an edict index as [`Self::cover`] does, and returns
+	/// whether that changed whether the override covers the index, or `false`
+	/// if no entity with a class is there, when it is not covered.
+	pub fn cover_index(&self, server: Server<'_>, index: usize) -> bool {
+		c_int::try_from(index)
+			.ok()
+			.zip(server.server_tools().ok())
+			.and_then(|(index, tools)| tools.entity_by_index(index))
+			.is_some_and(|entity| self.cover(entity))
 	}
 
 	/// Whether the override covers the entity at an edict index.
@@ -314,6 +414,9 @@ impl PerViewerOverride {
 	/// Covers or uncovers the entity at an edict index, and returns whether
 	/// that changed it. A slot keeps covering an index when its entity is
 	/// removed, so uncover it then, or as the level ends.
+	///
+	/// Covering this way covers the index for an entity of any class, which
+	/// a frame SourceTV writes late may hold there: prefer [`Self::cover`].
 	///
 	/// A client that received a value from the callback keeps it until the
 	/// entity is written to it again, as the [module](self) describes.
@@ -346,6 +449,7 @@ pub struct Viewed {
 	target: usize,
 	occurrence: usize,
 	packed_int: Option<i32>,
+	key_int: Option<i32>,
 }
 
 impl Viewed {
@@ -359,6 +463,15 @@ impl Viewed {
 	/// The edict index of the entity whose property is written.
 	pub const fn entity_index(self) -> usize {
 		self.entity_index
+	}
+
+	/// The packed value of the override's key, for an override
+	/// [installed with one](PerViewerOverride::install_many_keyed), in the state
+	/// the engine packed of the entity written, as the game set it, before any
+	/// override changed it. `None` without a key, or for a class or state that
+	/// does not send it.
+	pub const fn key_int(self) -> Option<i32> {
+		self.key_int
 	}
 
 	/// How many times the property written came before this place of it in
