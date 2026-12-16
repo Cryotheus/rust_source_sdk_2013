@@ -246,6 +246,15 @@ impl<'s> ValveEngine<'s> {
 		}
 	}
 
+	/// Whether Steam has verified the ticket of the client owning this edict.
+	#[doc(alias("IsClientFullyAuthenticated"))]
+	pub fn client_fully_authenticated(self, client: Edict<'_>) -> bool {
+		// SAFETY: The engine and player edict are live in this callback.
+		unsafe {
+			vcall!(self.as_ptr() => IVEngineServer_IsClientFullyAuthenticated(client.as_ptr()))
+		}
+	}
+
 	/// Prints a message to the console of the client owning an edict.
 	#[doc(alias("ClientPrintf"))]
 	pub fn client_print(self, client: Edict<'_>, message: &CStr) {
