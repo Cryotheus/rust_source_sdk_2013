@@ -29,7 +29,7 @@ use sdk_raw::bitbuf::BfWrite;
 use sdk_raw::net::{FLOW_INCOMING, FLOW_OUTGOING};
 use sdk_raw::util::cstr::copy_cstr;
 use sdk_raw::vcall;
-use std::ffi::{CString, c_int};
+use std::ffi::{CStr, CString, c_int};
 use std::fmt::{self, Display, Formatter};
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -460,6 +460,24 @@ impl<'s> NetChannel<'s> {
 	pub fn protocol_version(self) -> c_int {
 		// SAFETY: As for `name`.
 		unsafe { vcall!(self.as_ptr() => INetChannel_GetProtocolVersion()) }
+	}
+
+	/// Asks the client to send one of its files, and returns the request's
+	/// number.
+	///
+	/// The client answers only if its `cl_allowupload` is on and the path passes
+	/// the engine's transfer rules: relative, no `..`, an extension of three or
+	/// four characters counted from the base name's first dot, and none of the
+	/// refused kinds such as `.cfg`. It sends the copy its search path finds
+	/// first and prints the request to its console. The engine stores what
+	/// arrives under the same path in the server's `download` folder, unless a
+	/// file is already there or `sv_allowupload` is off, and then calls the
+	/// client's `FileReceived`; a refusal or a missing file calls `FileDenied`.
+	#[doc(alias("RequestFile"))]
+	pub fn request_file(self, path: &CStr) -> u32 {
+		// SAFETY: As for `name`. The engine copies the path into the reliable
+		// stream before it returns.
+		unsafe { vcall!(self.as_ptr() => INetChannel_RequestFile(path.as_ptr())) }
 	}
 
 	/// Queues a message in its default stream. The engine sends it at the end
