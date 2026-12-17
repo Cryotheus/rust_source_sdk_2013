@@ -29,8 +29,13 @@
 //! when the `download` path already holds a file of that path, so a
 //! received file is in the way of the next until something deletes it.
 //!
-//! Only the game server's clients are covered. SourceTV's spectators are
-//! clients of SourceTV's own server, of another class.
+//! # SourceTV's spectators
+//!
+//! SourceTV runs a server of its own beside the game server, whose clients,
+//! SourceTV's spectators, are of another class with a vtable of its own,
+//! which [`spectator_hook_target`] finds. Their channels write the files they
+//! send into the same `download` path, under the same `sv_allowupload`.
+//! SourceTV itself asks its spectators for no file.
 //!
 //! [`NetChannel::request_file`]: crate::net::NetChannel::request_file
 
@@ -65,6 +70,12 @@ pub struct ClientFile<'a, 's> {
 	/// [`NetChannel::request_file`](crate::net::NetChannel::request_file)
 	/// returned if the server made it.
 	pub request: u32,
+
+	/// Whether the client is one of SourceTV's spectators, a client of
+	/// SourceTV's own server ([`spectator_hook_target`]), rather than of the
+	/// game server. SourceTV's server counts its clients' user IDs apart from
+	/// the game server's, so a spectator can have a player's.
+	pub spectator: bool,
 }
 
 /// What a client did about a file.
@@ -105,15 +116,18 @@ pub fn hook_target(server: Server<'_>) -> Result<NonNull<sys::IClient>, HookTarg
 /// # Safety
 ///
 /// Call it from a hook on `FileReceived` or `FileDenied` of the vtable
-/// [`hook_target`] found, on the server's main thread: `this` is the client
-/// the engine called, `path` and `request` are the call's arguments, and
-/// `answer` names the method. Panics are caught.
+/// [`hook_target`] found, with `spectator` false, or of the one
+/// [`spectator_hook_target`] found, with `spectator` true, on the server's
+/// main thread: `this` is the client the engine called, `path` and `request`
+/// are the call's arguments, and `answer` names the method. Panics are
+/// caught.
 pub unsafe fn route_file(
 	binding: &ServerBinding,
 	this: NonNull<sys::IClient>,
 	path: NonNull<c_char>,
 	request: u32,
 	answer: FileAnswer,
+	spectator: bool,
 	callback: impl for<'a, 's> FnOnce(Server<'s>, ClientFile<'a, 's>),
 ) {
 	let scope = ();
@@ -134,7 +148,32 @@ pub unsafe fn route_file(
 		client,
 		path,
 		request,
+		spectator,
 	};
 
 	let _ = catch_unwind(AssertUnwindSafe(|| callback(server, file)));
+}
+
+/// Finds one of SourceTV's spectators to hook, a client of SourceTV's own
+/// server, after checking its class and place through the engine's run-time
+/// type information. Every spectator shares its vtable, which is not the game
+/// server's clients' ([`hook_target`]).
+///
+/// SourceTV's server makes its first client object as the first spectator
+/// connects, so this fails with [`HookTargetError::NotReady`] while SourceTV
+/// does not run, and until someone has watched it.
+pub fn spectator_hook_target(server: Server<'_>) -> Result<NonNull<sys::IClient>, HookTargetError> {
+	let client = server
+		.hltv_director()?
+		.server()
+		.and_then(|hltv| hltv.client(0))
+		.ok_or(HookTargetError::NotReady)?;
+
+	let client = NonNull::new(client.as_ptr()).ok_or(HookTargetError::NotReady)?;
+
+	// SAFETY: The client is one of SourceTV's live clients, which the engine
+	// built with run-time type information. The engine's module stays loaded
+	// during the server's callback.
+	unsafe { raw::confirm_spectator(client) }?;
+	Ok(client)
 }

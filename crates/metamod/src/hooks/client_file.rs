@@ -21,12 +21,24 @@
 //! is paused and when it unloads, and Metamod removes it after unloading the
 //! plugin.
 //!
+//! # SourceTV's spectators
+//!
+//! SourceTV's spectators are clients of SourceTV's own server, of another
+//! class, whose files the engine writes into the same `download` path, so a
+//! hook of their own covers them ([`MetamodApi::hook_spectator_files`]). The
+//! callback can tell their answers by [`ClientFile::spectator`]. SourceTV's
+//! server creates its client objects as spectators first connect, so
+//! installing fails with [`HookTargetError::NotReady`] while SourceTV does
+//! not run, and until someone has watched it. Try again, such as each frame,
+//! until it succeeds.
+//!
 //! # What gets through
 //!
 //! An answer that arrives while the plugin is paused, or after it unloads,
 //! reaches no callback, and a file received then stays under the `download`
-//! path. Only the game server's clients are covered: SourceTV's spectators
-//! are clients of SourceTV's own server, of another class. With Metamod 2.0,
+//! path. A file the first spectator sends before the frame after it
+//! connects can reach SourceTV's server before the hook of spectators can be
+//! installed, and pass unseen. With Metamod 2.0,
 //! when a method is already detoured by another plugin, KHook adds the hook
 //! from its worker thread, so the answers just after an install can pass
 //! unseen.
@@ -44,7 +56,10 @@ use crate::hook::{
 	Handler, HookAction, HookCall, HookError, HookId, HookTarget, HookTiming, VirtualFunction,
 };
 
-use source_sdk_2013::net::files::{ClientFile, FileAnswer, hook_target, route_file};
+use source_sdk_2013::net::files::{
+	ClientFile, FileAnswer, hook_target, route_file, spectator_hook_target,
+};
+
 use source_sdk_2013::net::incoming::HookTargetError;
 
 use source_sdk_2013::raw::net::files::{
@@ -58,18 +73,31 @@ use std::ptr::NonNull;
 /// Learns of a client's answer about a file. A panic is caught.
 pub type ClientFileFn = for<'a, 's> fn(Server<'s>, ClientFile<'a, 's>);
 
+/// The routes of the two methods of one class of clients, with the function
+/// each one's hook patches.
+type FileRoutes = [(&'static FileRoute, VirtualFunction<FileTransfer>); 2];
+
 /// `INetChannelHandler::FileDenied`, in an `IClient`'s vtable.
 const FILE_DENIED: VirtualFunction<FileTransfer> = VirtualFunction::new(FILE_DENIED_SLOT);
 
 /// `INetChannelHandler::FileReceived`, in an `IClient`'s vtable.
 const FILE_RECEIVED: VirtualFunction<FileTransfer> = VirtualFunction::new(FILE_RECEIVED_SLOT);
 
-/// The two methods' routes, with the function each one's hook patches.
-const ROUTES: [(&FileRoute, VirtualFunction<FileTransfer>); 2] =
-	[(&RECEIVED, FILE_RECEIVED), (&DENIED, FILE_DENIED)];
+/// The routes of the methods of the game server's clients, with the function
+/// each one's hook patches.
+const PLAYER_ROUTES: FileRoutes = [(&RECEIVED, FILE_RECEIVED), (&DENIED, FILE_DENIED)];
 
-static DENIED: FileRoute = FileRoute::new(FileAnswer::Denied);
-static RECEIVED: FileRoute = FileRoute::new(FileAnswer::Received);
+/// The routes of the methods of SourceTV's spectators, with the function each
+/// one's hook patches.
+const SPECTATOR_ROUTES: FileRoutes = [
+	(&SPECTATOR_RECEIVED, FILE_RECEIVED),
+	(&SPECTATOR_DENIED, FILE_DENIED),
+];
+
+static DENIED: FileRoute = FileRoute::new(FileAnswer::Denied, false);
+static RECEIVED: FileRoute = FileRoute::new(FileAnswer::Received, false);
+static SPECTATOR_DENIED: FileRoute = FileRoute::new(FileAnswer::Denied, true);
+static SPECTATOR_RECEIVED: FileRoute = FileRoute::new(FileAnswer::Received, true);
 
 /// Why the hook on clients' answers about files could not be installed.
 #[derive(Debug, thiserror::Error)]
@@ -93,13 +121,17 @@ struct FileRoute {
 	/// What a call of the route's method says the client did.
 	answer: FileAnswer,
 
+	/// Whether the route's clients are SourceTV's spectators.
+	spectator: bool,
+
 	routed: Cell<Option<RoutedFiles>>,
 }
 
 impl FileRoute {
-	const fn new(answer: FileAnswer) -> Self {
+	const fn new(answer: FileAnswer, spectator: bool) -> Self {
 		Self {
 			answer,
+			spectator,
 			routed: Cell::new(None),
 		}
 	}
@@ -125,8 +157,10 @@ impl Handler<FileTransfer> for FileRoute {
 		};
 
 		// SAFETY: The hook runs after the route's method of the vtable
-		// `hook_target` found, the clients', on the main thread, with the
-		// engine's client and arguments. Panics are caught inside.
+		// `hook_target` found, the clients', or of the one
+		// `spectator_hook_target` found for a spectator's route, on the main
+		// thread, with the engine's client and arguments. Panics are caught
+		// inside.
 		unsafe {
 			route_file(
 				&routed.binding,
@@ -134,6 +168,7 @@ impl Handler<FileTransfer> for FileRoute {
 				path,
 				request,
 				self.answer,
+				self.spectator,
 				routed.callback,
 			);
 		}
@@ -154,56 +189,88 @@ struct RoutedFiles {
 }
 
 impl MetamodApi<'_> {
-	/// Runs `callback` for each file one of the engine's clients sent the
+	/// Runs `callback` for each file one of the game server's clients sent the
 	/// server, and for each one refused; see the
 	/// [module documentation](crate::hooks::client_file).
 	///
 	/// This hooks `INetChannelHandler::FileReceived` and `FileDenied` after
-	/// the call, on the class of the engine's clients, which [`hook_target`]
-	/// finds and checks. The engine creates its client objects as players
-	/// first connect, so this fails with [`HookTargetError::NotReady`] until
-	/// someone has. Installing again while the hook is installed returns
-	/// [`HookError::AlreadyInstalled`].
+	/// the call, on the class of the game server's clients, which
+	/// [`hook_target`] finds and checks. The engine creates its client objects
+	/// as players first connect, so this fails with
+	/// [`HookTargetError::NotReady`] until someone has. Installing again while
+	/// the hook is installed returns [`HookError::AlreadyInstalled`].
 	pub fn hook_client_files(
 		self,
 		server: Server<'_>,
 		binding: ServerBinding,
 		callback: ClientFileFn,
 	) -> Result<(), ClientFileHookError> {
-		if ROUTES.iter().any(|(route, _)| route.installed(self)) {
+		if installed(self, &PLAYER_ROUTES) {
 			return Err(HookError::AlreadyInstalled.into());
 		}
 
 		let client = hook_target(server)?;
 
-		// SAFETY: `hook_target` checked that the client is one of the engine's,
-		// whose class lasts as long as the engine.
-		Ok(unsafe { self.install_client_files(client, binding, callback) }?)
+		// SAFETY: `hook_target` checked that the client is one of the game
+		// server's, whose class lasts as long as the engine.
+		Ok(unsafe { self.install_client_files(&PLAYER_ROUTES, client, binding, callback) }?)
 	}
 
-	/// Hooks `FileReceived` and `FileDenied` on the class of `client`.
+	/// Runs `callback` for each file one of SourceTV's spectators sent the
+	/// server, and for each one refused, as [`Self::hook_client_files`] does
+	/// for the game server's clients; see the
+	/// [module documentation](crate::hooks::client_file#sourcetvs-spectators).
+	///
+	/// This hooks the two methods on the class of SourceTV's spectators, which
+	/// [`spectator_hook_target`] finds and checks. SourceTV's server creates
+	/// its client objects as spectators first connect, so this fails with
+	/// [`HookTargetError::NotReady`] while SourceTV does not run and until
+	/// someone has watched it. Installing again while the hook is installed
+	/// returns [`HookError::AlreadyInstalled`].
+	pub fn hook_spectator_files(
+		self,
+		server: Server<'_>,
+		binding: ServerBinding,
+		callback: ClientFileFn,
+	) -> Result<(), ClientFileHookError> {
+		if installed(self, &SPECTATOR_ROUTES) {
+			return Err(HookError::AlreadyInstalled.into());
+		}
+
+		let client = spectator_hook_target(server)?;
+
+		// SAFETY: `spectator_hook_target` checked that the client is one of
+		// SourceTV's spectators, whose class lasts as long as the engine.
+		Ok(unsafe { self.install_client_files(&SPECTATOR_ROUTES, client, binding, callback) }?)
+	}
+
+	/// Hooks `FileReceived` and `FileDenied` on the class of `client`, for
+	/// `routes`.
 	///
 	/// # Safety
 	///
 	/// `client` must be the `IClient` base of a live client of the engine's,
-	/// which [`confirm_client`] accepted, and its vtable must hold functions
-	/// of the signature [`FileTransfer`] at [`FILE_RECEIVED_SLOT`] and
-	/// [`FILE_DENIED_SLOT`], until Metamod unloads the plugin.
+	/// which [`confirm_client`] accepted for [`PLAYER_ROUTES`], or
+	/// [`confirm_spectator`] for [`SPECTATOR_ROUTES`], and its vtable must hold
+	/// functions of the signature [`FileTransfer`] at [`FILE_RECEIVED_SLOT`]
+	/// and [`FILE_DENIED_SLOT`], until Metamod unloads the plugin.
 	///
 	/// [`confirm_client`]: source_sdk_2013::raw::net::files::confirm_client
+	/// [`confirm_spectator`]: source_sdk_2013::raw::net::files::confirm_spectator
 	unsafe fn install_client_files(
 		self,
+		routes: &FileRoutes,
 		client: NonNull<sys::IClient>,
 		binding: ServerBinding,
 		callback: ClientFileFn,
 	) -> Result<(), HookError> {
-		if ROUTES.iter().any(|(route, _)| route.installed(self)) {
+		if installed(self, routes) {
 			return Err(HookError::AlreadyInstalled);
 		}
 
-		let mut hooks = [None; ROUTES.len()];
+		let mut hooks = [None; 2];
 
-		for ((route, function), hook) in ROUTES.iter().zip(&mut hooks) {
+		for ((route, function), hook) in routes.iter().zip(&mut hooks) {
 			// SAFETY: As the caller promises; a `MetamodApi` only exists on the
 			// main thread.
 			let added = unsafe {
@@ -228,7 +295,7 @@ impl MetamodApi<'_> {
 			}
 		}
 
-		for ((route, _), hook) in ROUTES.iter().zip(hooks.into_iter().flatten()) {
+		for ((route, _), hook) in routes.iter().zip(hooks.into_iter().flatten()) {
 			route.routed.set(Some(RoutedFiles {
 				binding,
 				callback,
@@ -238,4 +305,9 @@ impl MetamodApi<'_> {
 
 		Ok(())
 	}
+}
+
+/// Whether the hooks of `routes` are installed, for this load of the plugin.
+fn installed(api: MetamodApi<'_>, routes: &FileRoutes) -> bool {
+	routes.iter().any(|(route, _)| route.installed(api))
 }

@@ -20,6 +20,7 @@ fn a_panicking_callback_is_contained() {
 			path,
 			7,
 			FileAnswer::Denied,
+			false,
 			|_, _| panic!("the callback failed"),
 		);
 	}
@@ -29,36 +30,42 @@ fn a_panicking_callback_is_contained() {
 fn answers_reach_the_callback_with_their_client() {
 	let client = mock_client();
 	let path = NonNull::from(c"maps/a.txt").cast();
-	let mut seen = None;
+	let mut seen = Vec::new();
 
-	// SAFETY: As above.
-	unsafe {
-		route_file(
-			&mock_binding(),
-			client,
-			path,
-			7,
-			FileAnswer::Received,
-			|_, file| {
-				seen = Some((
-					file.client.as_ptr(),
-					file.path.to_owned(),
-					file.request,
-					file.answer,
-				));
-			},
-		);
+	for spectator in [false, true] {
+		// SAFETY: As above.
+		unsafe {
+			route_file(
+				&mock_binding(),
+				client,
+				path,
+				7,
+				FileAnswer::Received,
+				spectator,
+				|_, file| {
+					seen.push((
+						file.client.as_ptr(),
+						file.path.to_owned(),
+						file.request,
+						file.answer,
+						file.spectator,
+					));
+				},
+			);
+		}
 	}
 
-	assert_eq!(
-		seen,
-		Some((
+	let answer = |spectator| {
+		(
 			client.as_ptr(),
 			c"maps/a.txt".to_owned(),
 			7,
-			FileAnswer::Received
-		))
-	);
+			FileAnswer::Received,
+			spectator,
+		)
+	};
+
+	assert_eq!(seen, [answer(false), answer(true)]);
 }
 
 /// A listener's `FireGameEvent` that no test calls.

@@ -8,9 +8,9 @@ use crate::NotThreadSafe;
 
 use crate::interfaces::{
 	BaseFileSystem, BotManager, Cvar, EngineReplay, EngineSound, EngineTrace, GameEventManager,
-	ModelInfo, NetworkStringTables, PhysicsSurfaceProps, PlayerInfoManager, PluginHelpers,
-	ServerGameClients, ServerGameDll, ServerGameEnts, ServerGameTags, ServerTools, ValveEngine,
-	VoiceServer,
+	HltvDirector, ModelInfo, NetworkStringTables, PhysicsSurfaceProps, PlayerInfoManager,
+	PluginHelpers, ServerGameClients, ServerGameDll, ServerGameEnts, ServerGameTags, ServerTools,
+	ValveEngine, VoiceServer,
 };
 
 use sdk_raw::entities::TeleportSlot;
@@ -426,6 +426,12 @@ impl<'s> Server<'s> {
 	/// [`Server::new`].
 	pub const fn game_server_factory(&self) -> InterfaceFactory {
 		self.game_server
+	}
+
+	/// `IHLTVDirector`, the game's SourceTV director, which knows SourceTV's
+	/// server while SourceTV runs.
+	pub fn hltv_director(&self) -> Result<HltvDirector<'s>, InterfaceError> {
+		self.interface()
 	}
 
 	/// Looks up the interface `I` wraps and binds its handle to `'s`.

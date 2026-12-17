@@ -193,11 +193,17 @@ impl<'s> GameClient<'s> {
 	}
 }
 
-/// The engine's game server (`IServer`), which owns a client object for every
-/// player slot.
+/// One of the engine's servers (`IServer`): its game server
+/// ([`ValveEngine::game_server`]), which owns a client object for every player
+/// slot, or SourceTV's, whose clients are SourceTV's spectators
+/// ([`HltvDirector::server`]).
 ///
-/// The engine keeps the server for as long as it runs, and its clients until
-/// the player limit changes, which only happens between levels.
+/// The engine keeps the game server for as long as it runs, and its clients
+/// until the player limit changes, which only happens between levels. It keeps
+/// SourceTV's server as well, and its clients until SourceTV stops.
+///
+/// [`ValveEngine::game_server`]: crate::interfaces::ValveEngine::game_server
+/// [`HltvDirector::server`]: crate::interfaces::HltvDirector::server
 #[doc(alias("IServer"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GameServer<'s> {
@@ -207,6 +213,20 @@ pub struct GameServer<'s> {
 }
 
 impl<'s> GameServer<'s> {
+	/// Wraps one of the engine's servers.
+	///
+	/// # Safety
+	///
+	/// `raw` must be a live server of the engine's, which it keeps for `'s`,
+	/// and every call must happen on the server's main thread.
+	pub(crate) const unsafe fn from_raw(raw: NonNull<sys::IServer>) -> Self {
+		Self {
+			raw,
+			_scope: PhantomData,
+			_not_thread_safe: PhantomData,
+		}
+	}
+
 	const fn as_const(self) -> *const sys::IServer {
 		self.raw.as_ptr().cast_const()
 	}
@@ -354,10 +374,7 @@ impl<'s> ValveEngine<'s> {
 		// SAFETY: `Server::new` guarantees the interface is live.
 		let raw = NonNull::new(unsafe { vcall!(self.as_ptr() => IVEngineServer_GetIServer()) })?;
 
-		Some(GameServer {
-			raw,
-			_scope: PhantomData,
-			_not_thread_safe: PhantomData,
-		})
+		// SAFETY: The engine keeps its game server for as long as it runs.
+		Some(unsafe { GameServer::from_raw(raw) })
 	}
 }

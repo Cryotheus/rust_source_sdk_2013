@@ -8,6 +8,7 @@ pub mod engine_replay;
 pub mod engine_sound;
 pub mod engine_trace;
 pub mod game_event;
+pub mod hltv_director;
 pub mod model_info;
 pub mod network_string_tables;
 pub mod physics_surface_props;

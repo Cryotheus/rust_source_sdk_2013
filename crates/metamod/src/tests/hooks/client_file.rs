@@ -20,8 +20,8 @@ thread_local! {
 enum Seen {
 	/// The callback got this answer about the file of this path, to the
 	/// request of this number, for the client whose `IClient` base is at this
-	/// address.
-	Callback(usize, FileAnswer, CString, u32),
+	/// address, which is a spectator of SourceTV's or not.
+	Callback(usize, FileAnswer, CString, u32, bool),
 
 	/// The own method of the client at this address ran, which says this, for
 	/// the request of this number.
@@ -53,17 +53,27 @@ fn answer(
 fn answers_reach_the_callback_after_the_clients_own_method() {
 	on_both(|harness| {
 		let api = harness.api();
-		let client = mock_client();
+		let client = mock_client("CGameClient");
 		let address = client.addr().get();
 
 		// SAFETY: The mock client is leaked with its vtables, whose `IClient`'s
 		// has both methods at their slots.
-		unsafe { api.install_client_files(client, tf2_binding(no_interfaces), on_file) }.unwrap();
+		unsafe {
+			api.install_client_files(&PLAYER_ROUTES, client, tf2_binding(no_interfaces), on_file)
+		}
+		.unwrap();
 
 		// A second hook is refused, so that each answer is reported once.
 		assert!(matches!(
 			// SAFETY: As above.
-			unsafe { api.install_client_files(client, tf2_binding(no_interfaces), on_file) },
+			unsafe {
+				api.install_client_files(
+					&PLAYER_ROUTES,
+					client,
+					tf2_binding(no_interfaces),
+					on_file,
+				)
+			},
 			Err(HookError::AlreadyInstalled)
 		));
 
@@ -83,7 +93,13 @@ fn answers_reach_the_callback_after_the_clients_own_method() {
 			answer(harness, client, FILE_RECEIVED_SLOT, Some(c"maps/a.txt"), 7),
 			vec![
 				Seen::Client(address, FileAnswer::Received, 7),
-				Seen::Callback(address, FileAnswer::Received, c"maps/a.txt".to_owned(), 7)
+				Seen::Callback(
+					address,
+					FileAnswer::Received,
+					c"maps/a.txt".to_owned(),
+					7,
+					false
+				)
 			]
 		);
 
@@ -91,7 +107,13 @@ fn answers_reach_the_callback_after_the_clients_own_method() {
 			answer(harness, client, FILE_DENIED_SLOT, Some(c"maps/b.txt"), 8),
 			vec![
 				Seen::Client(address, FileAnswer::Denied, 8),
-				Seen::Callback(address, FileAnswer::Denied, c"maps/b.txt".to_owned(), 8)
+				Seen::Callback(
+					address,
+					FileAnswer::Denied,
+					c"maps/b.txt".to_owned(),
+					8,
+					false
+				)
 			]
 		);
 
@@ -132,9 +154,9 @@ unsafe extern "C" fn fire_game_event(
 ) {
 }
 
-/// A new mock client of the engine's, with both methods of its own.
-fn mock_client() -> NonNull<sys::IClient> {
-	let client = mock_game_client("CGameClient", fire_game_event);
+/// A new mock client of the engine's `class`, with both methods of its own.
+fn mock_client(class: &str) -> NonNull<sys::IClient> {
+	let client = mock_game_client(class, fire_game_event);
 
 	// SAFETY: The mock is new, and each function has its slot's type.
 	unsafe {
@@ -156,7 +178,92 @@ fn on_file(_server: Server<'_>, file: ClientFile<'_, '_>) {
 		file.answer,
 		file.path.to_owned(),
 		file.request,
+		file.spectator,
 	);
 
 	SEEN.with_borrow_mut(|all| all.push(seen));
+}
+
+#[test]
+fn spectators_answers_reach_the_callback_by_a_hook_of_their_own() {
+	on_both(|harness| {
+		let api = harness.api();
+		let player = mock_client("CGameClient");
+		let spectator = mock_client("CHLTVClient");
+		let (player_address, spectator_address) = (player.addr().get(), spectator.addr().get());
+
+		// SAFETY: The mock clients are leaked with their vtables, whose
+		// `IClient`'s have both methods at their slots.
+		unsafe {
+			api.install_client_files(
+				&SPECTATOR_ROUTES,
+				spectator,
+				tf2_binding(no_interfaces),
+				on_file,
+			)
+			.unwrap();
+
+			api.install_client_files(&PLAYER_ROUTES, player, tf2_binding(no_interfaces), on_file)
+				.unwrap();
+		}
+
+		// Each class is hooked once.
+		assert!(matches!(
+			// SAFETY: As above.
+			unsafe {
+				api.install_client_files(
+					&SPECTATOR_ROUTES,
+					spectator,
+					tf2_binding(no_interfaces),
+					on_file,
+				)
+			},
+			Err(HookError::AlreadyInstalled)
+		));
+
+		let scope = ();
+
+		// SAFETY: The binding's server is only asked whether the hook is
+		// installed, which reaches no interface.
+		let server = unsafe { tf2_binding(no_interfaces).server(&scope) };
+
+		assert!(matches!(
+			api.hook_spectator_files(server, tf2_binding(no_interfaces), on_file),
+			Err(ClientFileHookError::Hook(HookError::AlreadyInstalled))
+		));
+
+		assert_eq!(
+			answer(
+				harness,
+				spectator,
+				FILE_RECEIVED_SLOT,
+				Some(c"maps/a.txt"),
+				0
+			),
+			vec![
+				Seen::Client(spectator_address, FileAnswer::Received, 0),
+				Seen::Callback(
+					spectator_address,
+					FileAnswer::Received,
+					c"maps/a.txt".to_owned(),
+					0,
+					true
+				)
+			]
+		);
+
+		assert_eq!(
+			answer(harness, player, FILE_DENIED_SLOT, Some(c"maps/b.txt"), 3),
+			vec![
+				Seen::Client(player_address, FileAnswer::Denied, 3),
+				Seen::Callback(
+					player_address,
+					FileAnswer::Denied,
+					c"maps/b.txt".to_owned(),
+					3,
+					false
+				)
+			]
+		);
+	});
 }

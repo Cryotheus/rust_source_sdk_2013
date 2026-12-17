@@ -55,7 +55,7 @@ pub struct HookTarget {
 /// files, in [`files`](super::files).
 #[derive(Debug, thiserror::Error)]
 pub enum HookTargetError {
-	/// [`Server::valve_engine`] failed.
+	/// Looking up an interface failed, such as [`Server::valve_engine`].
 	#[error(transparent)]
 	Interface(#[from] InterfaceError),
 
