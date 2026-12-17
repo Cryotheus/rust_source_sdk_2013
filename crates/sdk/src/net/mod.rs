@@ -467,15 +467,18 @@ impl<'s> NetChannel<'s> {
 	/// Asks the client to send one of its files, and returns the request's
 	/// number.
 	///
-	/// The client answers only if its `cl_allowupload` is on and the path passes
-	/// the engine's transfer rules: relative, no `..`, an extension of three or
-	/// four characters counted from the base name's first dot, and none of the
-	/// refused kinds such as `.cfg`. It sends the copy its search path finds
-	/// first and prints the request to its console. The engine stores what
-	/// arrives under the same path in the server's `download` folder, unless a
-	/// file is already there or `sv_allowupload` is off, and then calls the
-	/// client's `FileReceived`; a refusal or a missing file calls `FileDenied`.
-	/// [`files`] passes both on.
+	/// The client says nothing about a path its transfer rules keep from
+	/// transfers: an absolute one, one with `..`, one whose extension, counted
+	/// from the base name's first dot, is not three or four characters long, and
+	/// refused kinds such as `.cfg`. It refuses, while its `cl_allowupload` is off
+	/// or when it lacks the file, and otherwise sends the copy its search path
+	/// finds first, and prints the request to its console. The engine writes what
+	/// arrives under the server's `download` search path, unless a file of the
+	/// path is already there or `sv_allowupload` is off, and then calls the
+	/// client's `FileReceived` with the path as the client gave it. The engine's
+	/// filesystem may spell the written path otherwise: with forward slashes, and
+	/// in lower case where file names tell case apart. A refusal calls
+	/// `FileDenied`. [`files`] passes both on.
 	#[doc(alias("RequestFile"))]
 	pub fn request_file(self, path: &CStr) -> u32 {
 		// SAFETY: As for `name`. The engine copies the path into the reliable

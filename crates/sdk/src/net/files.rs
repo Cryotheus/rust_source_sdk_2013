@@ -55,7 +55,10 @@ pub struct ClientFile<'a, 's> {
 	/// The client whose channel got the answer.
 	pub client: GameClient<'s>,
 
-	/// The file's path as the client gave it, relative to the game directory.
+	/// The file's path as the client gave it. The engine wrote a received file
+	/// under the server's `download` search path, where its filesystem may spell
+	/// the path with forward slashes, and in lower case where file names tell case
+	/// apart.
 	pub path: &'a CStr,
 
 	/// The number of the request the client says it answers, which
