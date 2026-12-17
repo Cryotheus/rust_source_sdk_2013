@@ -250,8 +250,9 @@ impl<'s> GameServer<'s> {
 		// one of its clients.
 		let raw = NonNull::new(unsafe { vcall!(self.as_ptr() => IServer_GetClient(slot)) })?;
 
-		// SAFETY: The engine keeps its clients until the player limit changes,
-		// between levels.
+		// SAFETY: The engine keeps the game server's clients until the player limit
+		// changes, between levels, and SourceTV's until SourceTV stops, after which
+		// the callers of `HltvDirector::server` use none.
 		Some(unsafe { GameClient::from_raw(raw) })
 	}
 

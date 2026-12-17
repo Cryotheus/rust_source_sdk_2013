@@ -57,7 +57,11 @@ pub struct ClientFile<'a, 's> {
 	/// What the client did.
 	pub answer: FileAnswer,
 
-	/// The client whose channel got the answer.
+	/// The client whose channel got the answer. One of SourceTV's spectators
+	/// ([`spectator`](Self::spectator)) is a client of SourceTV's server, which
+	/// numbers its user IDs and slots apart from the game server's, so what looks
+	/// up the game server's players by them, such as [`GameClient::kick`] and
+	/// [`GameClient::entity_index`], finds another client there, or none.
 	pub client: GameClient<'s>,
 
 	/// The file's path as the client gave it. The engine wrote a received file
@@ -161,11 +165,13 @@ pub unsafe fn route_file(
 ///
 /// SourceTV's server makes its first client object as the first spectator
 /// connects, so this fails with [`HookTargetError::NotReady`] while SourceTV
-/// does not run, and until someone has watched it.
+/// does not run, and until someone has watched it since it last started.
 pub fn spectator_hook_target(server: Server<'_>) -> Result<NonNull<sys::IClient>, HookTargetError> {
-	let client = server
-		.hltv_director()?
-		.server()
+	let director = server.hltv_director()?;
+
+	// SAFETY: Nothing here runs a console command, so SourceTV keeps its client
+	// while this looks at it.
+	let client = unsafe { director.server() }
 		.and_then(|hltv| hltv.client(0))
 		.ok_or(HookTargetError::NotReady)?;
 

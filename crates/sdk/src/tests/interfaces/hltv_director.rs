@@ -82,9 +82,14 @@ fn sourcetvs_server_is_found_through_the_games_director_while_it_runs() {
 	let found = mock_server(&scope).hltv_director().unwrap();
 
 	assert_eq!(found.as_ptr(), director);
-	assert!(found.server().is_none());
+	// SAFETY: No client of the server is used.
+	assert!(unsafe { found.server() }.is_none());
 
 	RUNNING.set(mock_hltv_server(base));
 
-	assert_eq!(found.server().map(GameServer::as_ptr), Some(base));
+	// SAFETY: As above.
+	assert_eq!(
+		unsafe { found.server() }.map(GameServer::as_ptr),
+		Some(base)
+	);
 }
