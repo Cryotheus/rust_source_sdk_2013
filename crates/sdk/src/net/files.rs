@@ -1,0 +1,137 @@
+//! Files the server's clients send it, or refuse to send.
+//!
+//! [`NetChannel::request_file`] asks a client's game for one of its files.
+//! The game answers through the channel. It sends the file, which the engine
+//! writes under the server's `download` search path and then reports to the
+//! client's object, through `INetChannelHandler::FileReceived`. Or it
+//! refuses, for a file it lacks and while its `cl_allowupload` is off, which
+//! the engine reports through `FileDenied`. A Metamod plugin hooks both
+//! methods on the clients' class, which [`hook_target`] finds and checks,
+//! and passes each call to [`route_file`], whose callback gets the answer
+//! with its client.
+//!
+//! # What a client can make up
+//!
+//! An answer's path and request number are the client's own words. A
+//! modified game can send a file nobody asked for, name any request, and
+//! refuse requests never made, and the engine itself reports a refusal when
+//! a client asks the server for a file of a path it does not transfer. So
+//! match each answer against a request made of that client before acting on
+//! it. Of a received file the engine has only checked the path and that the
+//! `download` path held no file of that path: its contents are whatever the
+//! client sent.
+//!
+//! # Answers that never come
+//!
+//! A request can go unanswered. A client's game says nothing about a path
+//! its own rules keep from transfers. The server's engine drops a file it
+//! was sent, with a console message alone, while `sv_allowupload` is off and
+//! when the `download` path already holds a file of that path, so a
+//! received file is in the way of the next until something deletes it.
+//!
+//! Only the game server's clients are covered. SourceTV's spectators are
+//! clients of SourceTV's own server, of another class.
+//!
+//! [`NetChannel::request_file`]: crate::net::NetChannel::request_file
+
+#[cfg(test)]
+#[path = "../tests/net/files.rs"]
+mod tests;
+
+use crate::interfaces::game_server::GameClient;
+use crate::net::incoming::HookTargetError;
+use crate::server::{Server, ServerBinding};
+use sdk_raw::net::files as raw;
+use std::ffi::{CStr, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::NonNull;
+
+/// A client's answer about a file, as [`route_file`] passes it on.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientFile<'a, 's> {
+	/// What the client did.
+	pub answer: FileAnswer,
+
+	/// The client whose channel got the answer.
+	pub client: GameClient<'s>,
+
+	/// The file's path as the client gave it, relative to the game directory.
+	pub path: &'a CStr,
+
+	/// The number of the request the client says it answers, which
+	/// [`NetChannel::request_file`](crate::net::NetChannel::request_file)
+	/// returned if the server made it.
+	pub request: u32,
+}
+
+/// What a client did about a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileAnswer {
+	/// The client refused to send the file.
+	#[doc(alias("FileDenied"))]
+	Denied,
+
+	/// The client sent the file, which the engine wrote under the server's
+	/// `download` search path.
+	#[doc(alias("FileReceived"))]
+	Received,
+}
+
+/// Finds one of the engine's clients to hook, after checking its class and
+/// place through the engine's run-time type information. Every client shares
+/// its vtable.
+pub fn hook_target(server: Server<'_>) -> Result<NonNull<sys::IClient>, HookTargetError> {
+	let client = server
+		.valve_engine()?
+		.game_server()
+		.ok_or(HookTargetError::NoServer)?
+		.client(0)
+		.ok_or(HookTargetError::NotReady)?;
+
+	let client = NonNull::new(client.as_ptr()).ok_or(HookTargetError::NotReady)?;
+
+	// SAFETY: The client is one of the engine's live clients, which the engine
+	// built with run-time type information. The engine's module stays loaded
+	// during the server's callback.
+	unsafe { raw::confirm_client(client) }?;
+	Ok(client)
+}
+
+/// Passes a client's answer about a file to `callback`.
+///
+/// # Safety
+///
+/// Call it from a hook on `FileReceived` or `FileDenied` of the vtable
+/// [`hook_target`] found, on the server's main thread: `this` is the client
+/// the engine called, `path` and `request` are the call's arguments, and
+/// `answer` names the method. Panics are caught.
+pub unsafe fn route_file(
+	binding: &ServerBinding,
+	this: NonNull<sys::IClient>,
+	path: NonNull<c_char>,
+	request: u32,
+	answer: FileAnswer,
+	callback: impl for<'a, 's> FnOnce(Server<'s>, ClientFile<'a, 's>),
+) {
+	let scope = ();
+
+	// SAFETY: The hook runs during the engine's call into the client, on the
+	// main thread.
+	let server = unsafe { binding.server(&scope) };
+
+	// SAFETY: The engine keeps its clients while it reads their channels.
+	let client = unsafe { GameClient::from_raw(this) };
+
+	// SAFETY: The engine passes the path as a NUL-terminated string, which
+	// lasts for the call.
+	let path = unsafe { CStr::from_ptr(path.as_ptr()) };
+
+	let file = ClientFile {
+		answer,
+		client,
+		path,
+		request,
+	};
+
+	let _ = catch_unwind(AssertUnwindSafe(|| callback(server, file)));
+}

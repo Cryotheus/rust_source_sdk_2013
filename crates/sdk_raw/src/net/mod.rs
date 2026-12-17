@@ -2,6 +2,7 @@
 //! not describe.
 
 pub mod events;
+pub mod files;
 pub mod incoming;
 pub mod outgoing;
 pub mod per_viewer;

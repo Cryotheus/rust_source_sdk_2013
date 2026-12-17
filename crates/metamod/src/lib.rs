@@ -66,6 +66,10 @@ pub use hooks::client::{ClientEvents, ClientFn};
 
 #[cfg(feature = "sdk")]
 #[doc(hidden)]
+pub use hooks::client_file as client_file_hooks;
+
+#[cfg(feature = "sdk")]
+#[doc(hidden)]
 pub use hooks::connect as connect_hooks;
 
 #[cfg(feature = "sdk")]

@@ -252,9 +252,10 @@ pub struct ClientInfoFields {
 	pub custom_files: [sys::CRC32_t; MAX_CUSTOM_FILES],
 }
 
-/// The engine's clients are not laid out as [`handler_of_client`] or
-/// [`listener_of_client`] expects.
+/// The engine's clients are not laid out as [`handler_of_client`],
+/// [`listener_of_client`] or [`confirm_client`] expects.
 ///
+/// [`confirm_client`]: super::files::confirm_client
 /// [`listener_of_client`]: super::events::listener_of_client
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the engine's clients are not laid out as expected")]

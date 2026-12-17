@@ -91,6 +91,29 @@ pub fn mock_message(size: usize) -> NonNull<sys::INetMessage> {
 	NonNull::new(this).unwrap()
 }
 
+/// Puts `method` in `slot` of the vtable of a [`mock_game_client`]'s `IClient`
+/// base, where the engine's clients have their own.
+///
+/// For tests only.
+///
+/// # Safety
+///
+/// `client` must be a [`mock_game_client`], `slot` a slot of an `IClient`'s
+/// vtable, and `method` a function of that slot's type.
+pub unsafe fn set_client_method(client: NonNull<sys::IClient>, slot: usize, method: *const ()) {
+	assert!(slot < size_of::<sys::IClient__bindgen_vtable>() / VTABLE_SLOT_SIZE);
+
+	// SAFETY: The mock's `IClient` base is a pointer to the first slot of its
+	// leaked vtable, which nothing else writes.
+	unsafe {
+		client
+			.cast::<*mut *const ()>()
+			.read()
+			.add(slot)
+			.write(method);
+	}
+}
+
 /// What the vtable of each base of a [`mock_game_client`] holds before its
 /// first slot, in the order of the bases, under MSVC's ABI: the base's
 /// complete object locator, which references the class's type descriptor

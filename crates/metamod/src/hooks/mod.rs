@@ -4,6 +4,7 @@
 
 pub mod channel;
 pub mod client;
+pub mod client_file;
 pub mod connect;
 pub mod delivery;
 pub mod entity_factory;

@@ -50,8 +50,9 @@ pub struct HookTarget {
 	pub slots: [c_int; 14],
 }
 
-/// Why the engine's clients cannot be hooked: their messages, here, or the
-/// game events they are sent, in [`events`](super::events).
+/// Why the engine's clients cannot be hooked: their messages, here, the game
+/// events they are sent, in [`events`](super::events), or their answers about
+/// files, in [`files`](super::files).
 #[derive(Debug, thiserror::Error)]
 pub enum HookTargetError {
 	/// [`Server::valve_engine`] failed.

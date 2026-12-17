@@ -9,10 +9,12 @@
 //! returns a client's channel. Typed messages are in [`messages`]; any other
 //! message can be sent as a [`messages::Raw`]. [`outgoing`] reads what the
 //! engine itself sends. [`per_viewer`] changes what each client receives of
-//! an entity's networked variables.
+//! an entity's networked variables. [`files`] covers the files a client sends
+//! when [asked](NetChannel::request_file).
 
 pub mod cheats;
 pub mod events;
+pub mod files;
 pub mod incoming;
 pub mod messages;
 pub mod outgoing;
@@ -473,6 +475,7 @@ impl<'s> NetChannel<'s> {
 	/// arrives under the same path in the server's `download` folder, unless a
 	/// file is already there or `sv_allowupload` is off, and then calls the
 	/// client's `FileReceived`; a refusal or a missing file calls `FileDenied`.
+	/// [`files`] passes both on.
 	#[doc(alias("RequestFile"))]
 	pub fn request_file(self, path: &CStr) -> u32 {
 		// SAFETY: As for `name`. The engine copies the path into the reliable
