@@ -304,6 +304,29 @@ pub unsafe fn dead_vtable(base: &IssueVtable) -> IssueVtable {
 	}
 }
 
+/// Deletes `issue` as its controller does at the end of the level: with
+/// the deleting destructor of its own vtable, which destroys it and frees it
+/// with the allocator that made it.
+///
+/// # Safety
+///
+/// `issue` must point to a live issue the game allocated, which no list,
+/// vote or other object refers to any longer, on the main thread.
+pub unsafe fn delete_issue(issue: *mut sys::CBaseIssue) {
+	// SAFETY: As the caller promises, the issue is live, so its vtable is.
+	let vtable = unsafe { &*(&raw const (*issue).vtable_).read() };
+
+	// SAFETY: As the caller promises; the destructor frees the issue, which
+	// nothing uses afterwards. MSVC's frees it as bit 0 of its flags asks,
+	// and returns it, which is not read.
+	unsafe {
+		#[cfg(target_os = "windows")]
+		(vtable.CBaseIssue_destructor)(issue, 1);
+		#[cfg(target_os = "linux")]
+		(vtable.CBaseIssue_deleting_destructor)(issue);
+	}
+}
+
 /// Whether the issue at `issue` carries [`ISSUE_TAG`] after its type string.
 ///
 /// # Safety

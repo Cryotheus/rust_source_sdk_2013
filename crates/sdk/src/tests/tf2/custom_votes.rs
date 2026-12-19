@@ -12,6 +12,10 @@ use std::ffi::{c_uint, c_void};
 use std::ptr;
 
 thread_local! {
+	/// The addresses of the issues the mock restart vote's deleting
+	/// destructor was called on.
+	static DELETED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+
 	/// What the mock restart vote's `ProcessResults` returns.
 	static RESULT: Cell<sys::CBaseIssue_EVoteAction> = const { Cell::new(VOTE_ACTION_PASS) };
 }
@@ -29,7 +33,7 @@ static RESTART_VTABLE: RttiVtable = RttiVtable {
 		#[cfg(target_os = "linux")]
 		CBaseIssue_complete_destructor: base_nothing,
 		#[cfg(target_os = "linux")]
-		CBaseIssue_deleting_destructor: base_nothing,
+		CBaseIssue_deleting_destructor: base_deleting_destructor,
 		CBaseIssue_GetTypeStringLocalized: base_empty,
 		CBaseIssue_GetDetailsString: base_details,
 		CBaseIssue_SetIssueDetails: base_set_details,
@@ -207,8 +211,9 @@ fn a_full_controller_takes_nothing() {
 }
 
 #[test]
-fn a_supplanting_vote_takes_the_games_place_and_keeps_it() {
-	let controller = controller(16);
+fn a_supplanting_vote_takes_the_games_place_without_room() {
+	// Full: the game's issue gives its place, so supplanting takes no room.
+	let controller = controller(2);
 	let mut game = new_issue(c"NextLevel", restart_vtable(), controller.raw.as_ptr()).unwrap();
 
 	game.m_szTypeString[ISSUE_TAG_OFFSET..].fill(0);
@@ -226,6 +231,7 @@ fn a_supplanting_vote_takes_the_games_place_and_keeps_it() {
 	};
 
 	controller.add(game);
+	DELETED.set(Vec::new());
 
 	// Not while a vote of the game's issue is under way.
 	let votes = install_with(
@@ -240,16 +246,19 @@ fn a_supplanting_vote_takes_the_games_place_and_keeps_it() {
 		Err(CustomVoteError::IssueBusy(name)) if name.as_c_str() == c"NextLevel"
 	));
 	assert_eq!(controller.issues(), [other, game]);
+	assert!(DELETED.take().is_empty());
 
-	// The custom issue goes in its place, and the game's after the last.
+	// The custom issue goes in its place, and the game's is deleted.
 	active(-1);
 	controller.attach().unwrap();
 
 	let issues = controller.issues();
 
-	assert_eq!(issues.len(), 3);
-	assert_eq!((issues[0], issues[2]), (other, game));
+	assert_eq!(issues.len(), 2);
+	assert_eq!(issues[0], other);
+	assert_ne!(issues[1], game);
 	assert_eq!(state(issues[1]), LIVE_VTABLE);
+	assert_eq!(DELETED.take(), [game as usize]);
 
 	// Detached, it keeps the place, and a later load takes it back there.
 	drop(votes);
@@ -264,6 +273,7 @@ fn a_supplanting_vote_takes_the_games_place_and_keeps_it() {
 	controller.attach().unwrap();
 	assert_eq!(controller.issues(), issues);
 	assert_eq!(state(issues[1]), LIVE_VTABLE);
+	assert!(DELETED.take().is_empty());
 }
 
 #[test]
@@ -404,9 +414,20 @@ fn attaching_adds_tagged_live_issues_and_keeps_them() {
 	assert_eq!(controller.issues().len(), 2);
 }
 
-/// MSVC's destructor, which does nothing.
+/// The Itanium ABI's deleting destructor, which notes the issue it would
+/// free, and frees none.
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn base_deleting_destructor(this: *mut sys::CBaseIssue) {
+	DELETED.with_borrow_mut(|deleted| deleted.push(this as usize));
+}
+
+/// MSVC's destructor, which notes the issues it would free, and frees none.
 #[cfg(target_os = "windows")]
-unsafe extern "C" fn base_destructor(this: *mut sys::CBaseIssue, _: c_uint) -> *mut c_void {
+unsafe extern "C" fn base_destructor(this: *mut sys::CBaseIssue, flags: c_uint) -> *mut c_void {
+	if flags & 1 != 0 {
+		DELETED.with_borrow_mut(|deleted| deleted.push(this as usize));
+	}
+
 	this.cast()
 }
 
@@ -425,7 +446,7 @@ unsafe extern "C" fn base_false(_: *mut sys::CBaseIssue) -> bool {
 unsafe extern "C" fn base_list(_: *mut sys::CBaseIssue, _: *mut sys::CBasePlayer) {}
 
 /// `OnVoteStarted`, `ExecuteCommand`, `OnVoteEnded`, and the Itanium
-/// destructors: nothing.
+/// complete destructor: nothing.
 unsafe extern "C" fn base_nothing(_: *mut sys::CBaseIssue) {}
 
 unsafe extern "C" fn base_options(

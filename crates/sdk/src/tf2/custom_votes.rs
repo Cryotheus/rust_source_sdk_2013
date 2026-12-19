@@ -61,10 +61,11 @@
 //!
 //! Issues are only added to the controller's list within the room it already
 //! has, since growing it would take the game's allocator: TF2's global
-//! controller holds its 10 issues in room for 16, leaving room for 6. Issues
-//! detached during a level keep their place, and attaching revives them in
-//! it, also those a plugin loaded earlier left behind, so reloading a plugin
-//! takes no more room.
+//! controller holds its 10 issues in room for 16, leaving room for 6. A vote
+//! that [supplants](CustomVote::supplants) the game's issue of its name takes
+//! that issue's place and takes no room. Issues detached during a level keep
+//! their place, and attaching revives them in it, also those a plugin loaded
+//! earlier left behind, so reloading a plugin takes no more room.
 
 #[cfg(test)]
 #[path = "../tests/tf2/custom_votes.rs"]
@@ -81,8 +82,8 @@ use crate::{Game, Server, ServerBinding};
 use sdk_raw::tf2::custom_votes::{
 	ACTIVE_ISSUE_INDEX_OFFSET, DEAD_VTABLE, ISSUE_TAG_OFFSET, IssueMethods, IssueVtable,
 	LIVE_VTABLE, MAX_ISSUE_NAME_LEN, MAX_VOTE_DETAILS_LENGTH, ProcessResultsFn, TaggedVtable,
-	VOTE_ACTION_FAIL, VOTE_ACTION_PASS, VOTE_INDEX_OFFSET, dead_vtable, is_tagged, live_vtable,
-	new_issue, potential_issues, vtable_rtti,
+	VOTE_ACTION_FAIL, VOTE_ACTION_PASS, VOTE_INDEX_OFFSET, dead_vtable, delete_issue, is_tagged,
+	live_vtable, new_issue, potential_issues, vtable_rtti,
 };
 
 use sdk_raw::tf2::voting::{DEDICATED_SERVER, IssueVtables};
@@ -177,12 +178,12 @@ pub trait CustomVote: 'static {
 	/// the one picked, so a custom vote named `NextLevel` that supplants the
 	/// game's gets the list.
 	///
-	/// The vote's issue goes where the game's was, ahead of it, and the
-	/// game's moves after the last, still the controller's: menus show the
-	/// custom vote, and `callvote` reaches it, while the game's issue of the
-	/// name is shadowed. Detached, the custom issue keeps the place, hidden
-	/// and refusing calls, until the level ends, so the game's vote of that
-	/// name stays out of reach until then. Attaching fails with
+	/// The vote's issue takes the game's place in the list, and the game's
+	/// issue is deleted, as the controller deletes it at the end of the level,
+	/// so supplanting takes no room: menus show the custom vote, and
+	/// `callvote` reaches it. Detached, the custom issue keeps the place,
+	/// hidden and refusing calls, until the level ends, so the game's vote of
+	/// that name stays out of reach until then. Attaching fails with
 	/// [`CustomVoteError::IssueBusy`] while a vote of the game's issue is
 	/// under way.
 	fn supplants(&self) -> bool {
@@ -240,7 +241,7 @@ pub enum CustomVoteError {
 
 	/// A vote of the game's issue that a vote
 	/// [supplants](CustomVote::supplants) is under way, so the issue cannot
-	/// move yet. Try again after it.
+	/// be replaced yet. Try again after it.
 	#[error("a vote of the game's issue named {0:?} is under way")]
 	IssueBusy(CString),
 
@@ -476,7 +477,7 @@ enum Step {
 	New(usize),
 
 	/// Puts an issue for the vote where the game's issue of its name is, at
-	/// this index of the list, and moves the game's after the last.
+	/// this index of the list, and deletes the game's, so that it takes no room.
 	Supplant(usize, usize),
 }
 
@@ -747,7 +748,7 @@ unsafe fn attach_to(
 
 	let needed = plan
 		.iter()
-		.filter(|step| matches!(step, Step::New(_) | Step::Supplant(..)))
+		.filter(|step| matches!(step, Step::New(_)))
 		.count();
 	let free = capacity - size;
 
@@ -810,15 +811,18 @@ unsafe fn attach_to(
 						.expect("names were checked as installed");
 					let raw = NonNull::from(Box::leak(Box::new(issue)));
 
-					// SAFETY: `at` is below the list's size, and there is room
-					// after its last, as checked above. No vote of the issue
-					// moved is under way, so the controller holds no index of it.
+					// SAFETY: `at` is below the list's size, and the game's
+					// issue there is live, which the game made. No vote of it is
+					// under way, so the controller holds no index of it, and once
+					// the list holds the custom issue in its place, nothing
+					// refers to it.
 					unsafe {
-						memory.add(size).write(memory.add(at).read());
+						let game = memory.add(at).read();
+
 						memory.add(at).write(raw.as_ptr());
+						delete_issue(game);
 					}
 
-					size += 1;
 					registry.issues.push(Issue::new(raw, vote, true));
 				}
 			}
