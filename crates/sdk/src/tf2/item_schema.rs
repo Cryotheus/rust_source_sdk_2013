@@ -12,8 +12,10 @@
 //! the shipped schema fixes: each must hold its own index, the Pet
 //! Balloonicorn (738) must be filtered for Pyrovision, the first of the
 //! Romevision items (30143) for Romevision, and the Football Helmet (49) for
-//! none. A layout that fails fails every later call, until the plugin is
-//! reloaded.
+//! none. A layout that passed is not checked again. One that failed is
+//! checked again on the next call, so that a check that read wrong once,
+//! as one may while the game swaps in a newer schema, does not fail every
+//! later call.
 //!
 //! The definitions' names and item classes are checked apart, on the
 //! definitions whose strings the shipped schema fixes: the Rocket Launcher
@@ -304,7 +306,8 @@ static MODELS: OnceLock<bool> = OnceLock::new();
 /// Whether the definition's item-type token layout passed its checks.
 static ITEM_TYPES: OnceLock<bool> = OnceLock::new();
 
-/// Whether the layout passed its checks, once it did or failed them.
+/// Whether the layout passed its checks, once it did: a failed check is not
+/// remembered.
 static LAYOUT: OnceLock<bool> = OnceLock::new();
 
 /// Whether the layout of the definitions' strings passed its checks, once it
@@ -955,12 +958,17 @@ impl<'s> ItemSchema<'s> {
 		let checked = match LAYOUT.get() {
 			Some(&checked) => checked,
 
+			// Only a layout that passed is remembered. One that failed is checked
+			// again on the next call, as a check may read wrong while the game
+			// swaps in a schema the Game Coordinator sent, and its reads stay
+			// within the definitions, which are far larger than the fields read.
 			None => {
-				// A schema missing a checked definition says nothing of the layout,
-				// so only a definition that reads wrong is remembered.
 				let checked = schema.check_layout()?;
 
-				LAYOUT.set(checked).ok();
+				if checked {
+					LAYOUT.set(true).ok();
+				}
+
 				checked
 			}
 		};
