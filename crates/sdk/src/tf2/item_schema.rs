@@ -1435,11 +1435,19 @@ impl<'s> ItemSchema<'s> {
 			)
 		};
 
-		// SAFETY: As for `definitions`.
-		report.push_str(&unsafe { item_schema::sorted_definitions_report(map, default) });
+		let lookup = |index| {
+			schema
+				.find(index)
+				.ok()
+				.flatten()
+				.map(|definition| definition.raw)
+		};
 
 		// SAFETY: As for `definitions`.
-		if let Some(sorted) = unsafe { item_schema::sorted_definitions(map, default) } {
+		report.push_str(&unsafe { item_schema::sorted_definitions_report(map, default, &lookup) });
+
+		// SAFETY: As for `definitions`.
+		if let Some(sorted) = unsafe { item_schema::sorted_definitions(map, default, &lookup) } {
 			let samples = [sorted.first(), sorted.get(sorted.len() / 2), sorted.last()];
 
 			for &(index, raw) in samples.into_iter().flatten() {
@@ -1657,10 +1665,17 @@ impl<'s> ItemSchema<'s> {
 			)
 		};
 
+		let lookup = |index| {
+			self.find(index)
+				.ok()
+				.flatten()
+				.map(|definition| definition.raw)
+		};
+
 		// SAFETY: The schema is the game's live one, which only the game changes,
 		// when it applies a newer one at a level change. The default definition is
-		// the one the game's lookup gives.
-		let sorted = unsafe { item_schema::sorted_definitions(schema, default) }
+		// the one the game's lookup gives, and the lookup is the game's.
+		let sorted = unsafe { item_schema::sorted_definitions(schema, default, &lookup) }
 			.ok_or(ItemSchemaError::UnsupportedLayout)?;
 
 		// The game's own lookup, through another map, must find the first, middle

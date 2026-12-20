@@ -110,6 +110,22 @@ impl Schema {
 			.collect()
 	}
 
+	/// The game's lookup: the definition each key names, as the map holds it.
+	fn lookup(&mut self) -> impl Fn(u16) -> Option<NonNull<sys::CEconItemDefinition>> + use<> {
+		let found: Vec<_> = KEYS
+			.iter()
+			.zip(&mut self.definitions)
+			.map(|(&key, definition)| (key as u16, NonNull::new(definition.as_mut_ptr()).unwrap()))
+			.collect();
+
+		move |index| {
+			found
+				.iter()
+				.find(|&&(key, _)| key == index)
+				.map(|&(_, definition)| definition)
+		}
+	}
+
 	/// Writes the tree and the default definition into the schema.
 	fn store(&mut self) {
 		let schema = self.schema.as_mut_ptr();
@@ -126,11 +142,14 @@ impl Schema {
 	fn walk(&mut self) -> Option<Vec<(u16, NonNull<sys::CEconItemDefinition>)>> {
 		self.store();
 
+		let lookup = self.lookup();
+
 		// SAFETY: The schema, its nodes and its definitions live in `self`.
 		unsafe {
 			sorted_definitions(
 				NonNull::new(self.schema.as_mut_ptr()).unwrap(),
 				NonNull::new(self.default.as_mut_ptr()).unwrap(),
+				&lookup,
 			)
 		}
 	}
@@ -142,6 +161,49 @@ fn definitions_are_walked_in_order_of_their_index() {
 	let expected = schema.expected();
 
 	assert_eq!(schema.walk(), Some(expected));
+}
+
+#[test]
+fn maps_laid_out_otherwise_are_refused() {
+	type Change = fn(&mut Schema);
+
+	let changes: [(&str, Change); 11] = [
+		("another default definition", |schema| {
+			schema.stored_default = schema.definitions[0].as_mut_ptr();
+		}),
+		("a debug pointer that differs", |schema| {
+			schema.tree.elements = schema.tree.elements.wrapping_add(1);
+		}),
+		("no nodes", |schema| schema.tree.memory = ptr::null_mut()),
+		("more nodes than counted", |schema| schema.tree.count = 3),
+		("fewer nodes than counted", |schema| schema.tree.count = 5),
+		("a root never allocated", |schema| schema.tree.root = 5),
+		("a link to a free node", |schema| {
+			schema.nodes[4].left = FREE
+		}),
+		("a cycle", |schema| schema.nodes[4].right = 3),
+		("keys out of order", |schema| {
+			schema.nodes[0].key = 20;
+
+			// SAFETY: The definition is allocated, and its index is plain data.
+			unsafe { (&raw mut (*schema.definitions[0].as_mut_ptr()).m_nDefIndex).write(20) };
+		}),
+		("a root the game's lookup disagrees with", |schema| {
+			schema.nodes[2].definition = schema.definitions[0].as_mut_ptr();
+		}),
+		("a key its definition does not hold", |schema| {
+			// SAFETY: The definition is allocated, and its index is plain data.
+			unsafe { (&raw mut (*schema.definitions[4].as_mut_ptr()).m_nDefIndex).write(48) };
+		}),
+	];
+
+	for (name, change) in changes {
+		let mut schema = Schema::new();
+
+		change(&mut schema);
+
+		assert_eq!(schema.walk(), None, "{name}");
+	}
 }
 
 #[test]
@@ -166,11 +228,14 @@ fn the_default_definition_may_sit_anywhere_after_the_map() {
 			.write(schema.default.as_mut_ptr());
 	}
 
+	let lookup = schema.lookup();
+
 	// SAFETY: The schema, its nodes and its definitions live in `schema`.
 	let walked = unsafe {
 		sorted_definitions(
 			NonNull::new(schema.schema.as_mut_ptr()).unwrap(),
 			NonNull::new(schema.default.as_mut_ptr()).unwrap(),
+			&lookup,
 		)
 	};
 
@@ -178,41 +243,50 @@ fn the_default_definition_may_sit_anywhere_after_the_map() {
 }
 
 #[test]
-fn maps_laid_out_otherwise_are_refused() {
-	type Change = fn(&mut Schema);
+fn the_map_may_sit_later_than_the_bindings_say() {
+	let mut schema = Schema::new();
+	let expected = schema.expected();
+	let map = std::mem::offset_of!(sys::CEconItemSchema, m_mapItemsSorted);
+	let moved = map + 2 * 8;
+	let default = std::mem::offset_of!(sys::CEconItemSchema, m_pDefaultItemDefinition) + 5 * 8;
 
-	let changes: [(&str, Change); 10] = [
-		("another default definition", |schema| {
-			schema.stored_default = schema.definitions[0].as_mut_ptr();
-		}),
-		("a debug pointer that differs", |schema| {
-			schema.tree.elements = schema.tree.elements.wrapping_add(1);
-		}),
-		("no nodes", |schema| schema.tree.memory = ptr::null_mut()),
-		("more nodes than counted", |schema| schema.tree.count = 3),
-		("fewer nodes than counted", |schema| schema.tree.count = 5),
-		("a root never allocated", |schema| schema.tree.root = 5),
-		("a link to a free node", |schema| {
-			schema.nodes[4].left = FREE
-		}),
-		("a cycle", |schema| schema.nodes[4].right = 3),
-		("keys out of order", |schema| {
-			schema.nodes[0].key = 20;
+	// The bindings' slots hold an empty map, as another field the game's build
+	// put first, and the default definition sits further on.
+	schema.stored_default = schema.definitions[0].as_mut_ptr();
+	schema.store();
 
-			// SAFETY: The definition is allocated, and its index is plain data.
-			unsafe { (&raw mut (*schema.definitions[0].as_mut_ptr()).m_nDefIndex).write(20) };
-		}),
-		("a key its definition does not hold", |schema| {
-			// SAFETY: The definition is allocated, and its index is plain data.
-			unsafe { (&raw mut (*schema.definitions[4].as_mut_ptr()).m_nDefIndex).write(48) };
-		}),
-	];
+	let empty = Tree {
+		memory: ptr::null_mut(),
+		elements: ptr::null_mut(),
+		allocation_count: 0,
+		root: INVALID,
+		count: 0,
+		first_free: INVALID,
+		last_alloc: INVALID,
+		..schema.tree
+	};
 
-	for (name, change) in changes {
-		let mut schema = Schema::new();
+	let base = schema.schema.as_mut_ptr().cast::<u8>();
 
-		change(&mut schema);
-
-		assert_eq!(schema.walk(), None, "{name}");
+	// SAFETY: Each slot lies within the allocated schema, and holds plain data.
+	unsafe {
+		base.add(map).cast::<Tree>().write_unaligned(empty);
+		base.add(moved).cast::<Tree>().write_unaligned(schema.tree);
+		base.add(default)
+			.cast::<*mut sys::CEconItemDefinition>()
+			.write_unaligned(schema.default.as_mut_ptr());
 	}
+
+	let lookup = schema.lookup();
+
+	// SAFETY: The schema, its nodes and its definitions live in `schema`.
+	let walked = unsafe {
+		sorted_definitions(
+			NonNull::new(schema.schema.as_mut_ptr()).unwrap(),
+			NonNull::new(schema.default.as_mut_ptr()).unwrap(),
+			&lookup,
+		)
+	};
+
+	assert_eq!(walked, Some(expected));
 }

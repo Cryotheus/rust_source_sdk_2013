@@ -7,10 +7,14 @@
 //! each node as it walks the tree, so that a schema laid out otherwise than
 //! the bindings say is refused instead of read out of bounds: the schema's
 //! default definition, which `GetItemDefinition` finds, must be held by a slot
-//! after the map (the bindings name `m_pDefaultItemDefinition`, but the game's
-//! build can put fields between); the tree's copy of its node pointer must
-//! match the pointer itself; its counts must agree; and every node must be in
-//! use, hold a definition with its own index, and come in order.
+//! after the bindings' map (the bindings name `m_pDefaultItemDefinition`, but
+//! the game's build can put fields between); the map is the first tree found
+//! from the bindings' offset of `m_mapItemsSorted` up to that slot, as the
+//! game's build can put fields before it too, whose header is consistent and
+//! whose root node holds the definition the game's own lookup gives for its
+//! key; the tree's copy of its node pointer must match the pointer itself; its
+//! counts must agree; and every node must be in use, hold a definition with
+//! its own index, and come in order.
 
 #[cfg(test)]
 #[path = "../tests/tf2/item_schema.rs"]
@@ -18,6 +22,12 @@ mod tests;
 
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
+
+/// The game's own lookup of a definition by its index,
+/// `CEconItemSchema::GetItemDefinition`, which [`sorted_definitions`] checks a
+/// map's root node against before it reads any definition: `None` for an
+/// index the schema does not have.
+pub type Lookup<'a> = &'a dyn Fn(u16) -> Option<NonNull<sys::CEconItemDefinition>>;
 
 // The tree must fill the opaque map exactly, as the map adds no fields to it.
 const _: () = {
@@ -160,6 +170,17 @@ impl Walk {
 	}
 }
 
+/// Whether a tree's header is consistent, before any of its nodes is read.
+fn consistent(tree: &Tree) -> bool {
+	!tree.memory.is_null()
+		&& tree.memory.is_aligned()
+		&& tree.elements == tree.memory
+		&& (0..=MAX_NODES).contains(&tree.allocation_count)
+		&& (INVALID..tree.allocation_count).contains(&tree.last_alloc)
+		&& (1..=tree.last_alloc + 1).contains(&tree.count)
+		&& (0..=tree.last_alloc).contains(&tree.root)
+}
+
 /// Where, after the sorted map and within the bindings' size of the schema,
 /// the schema holds the pointer to its default definition, as an offset from
 /// the schema, or `None` if it holds it nowhere there. The bindings place the
@@ -195,6 +216,62 @@ unsafe fn default_offset(
 		})
 }
 
+/// The schema's sorted map, as its offset from the schema and its tree
+/// header: the first slot from the bindings' offset of `m_mapItemsSorted` up
+/// to `default_at`, where the schema holds its default definition, whose tree
+/// header is [consistent] and whose root node the game's lookup agrees with.
+/// The bindings' offset is tried first.
+///
+/// # Safety
+///
+/// `schema` points to the game's live item schema, as for
+/// [`sorted_definitions`], and `default_at` is what [`default_offset`] found
+/// in it.
+unsafe fn find_map(
+	schema: *const sys::CEconItemSchema,
+	default_at: usize,
+	lookup: Lookup<'_>,
+) -> Option<(usize, Tree)> {
+	let first = std::mem::offset_of!(sys::CEconItemSchema, m_mapItemsSorted);
+	let last = default_at.checked_sub(size_of::<Tree>())?;
+
+	(first..=last)
+		.step_by(align_of::<Tree>())
+		.find_map(|offset| {
+			// SAFETY: The slot lies within the schema, before its default
+			// definition's, and holds plain data.
+			let tree = unsafe {
+				schema
+					.cast::<u8>()
+					.add(offset)
+					.cast::<Tree>()
+					.read_unaligned()
+			};
+
+			// SAFETY: The header is consistent, and read from the live schema.
+			(consistent(&tree) && unsafe { root_agrees(&tree, lookup) }).then_some((offset, tree))
+		})
+}
+
+/// Whether the root node of `tree`, whose header is [consistent], is in use
+/// and holds the definition the game's lookup gives for its key.
+///
+/// # Safety
+///
+/// `tree` is a consistent header read from the game's live item schema.
+unsafe fn root_agrees(tree: &Tree, lookup: Lookup<'_>) -> bool {
+	// SAFETY: The caller vouches for the header, which places the root within
+	// the nodes it allocated.
+	let root = unsafe { tree.memory.add(tree.root as usize).read() };
+
+	// A free node is its own left child.
+	root.left != tree.root
+		&& u16::try_from(root.key)
+			.ok()
+			.and_then(lookup)
+			.is_some_and(|found| found.as_ptr() == root.definition)
+}
+
 /// The definitions of the item schema's sorted map, by index, in order of
 /// their index, or `None` if the map is not laid out as the
 /// [module documentation](self) says it must be.
@@ -211,38 +288,22 @@ unsafe fn default_offset(
 /// - `default` is the schema's default definition, which
 ///   `CEconItemSchema::GetItemDefinition` returns for an index the schema
 ///   does not have.
+/// - `lookup` is the game's lookup of the schema's definitions.
 #[doc(alias("m_mapItemsSorted", "GetSortedItemDefinitionMap"))]
 pub unsafe fn sorted_definitions(
 	schema: NonNull<sys::CEconItemSchema>,
 	default: NonNull<sys::CEconItemDefinition>,
+	lookup: Lookup<'_>,
 ) -> Option<Vec<(u16, NonNull<sys::CEconItemDefinition>)>> {
 	let schema = schema.as_ptr();
 
-	// SAFETY: The schema is live. Both fields lie within it at the bindings'
-	// offsets, and are plain data: the map's bytes and a pointer.
-	let tree = unsafe {
-		(&raw const (*schema).m_mapItemsSorted)
-			.cast::<Tree>()
-			.read()
-	};
+	// The default definition comes after the map, so finding it places the
+	// fields before it, the map among them.
+	// SAFETY: The schema is live, and the search stays within it.
+	let default_at = unsafe { default_offset(schema, default) }?;
 
-	// The default definition comes after the map, so finding it there places
-	// the fields before it, the map among them.
-	// SAFETY: As above; the search stays within the schema.
-	unsafe { default_offset(schema, default) }?;
-
-	// The header must be consistent before any node is read.
-	let consistent = !tree.memory.is_null()
-		&& tree.memory.is_aligned()
-		&& tree.elements == tree.memory
-		&& (0..=MAX_NODES).contains(&tree.allocation_count)
-		&& (INVALID..tree.allocation_count).contains(&tree.last_alloc)
-		&& (1..=tree.last_alloc + 1).contains(&tree.count)
-		&& (0..=tree.last_alloc).contains(&tree.root);
-
-	if !consistent {
-		return None;
-	}
+	// SAFETY: As above.
+	let (_, tree) = unsafe { find_map(schema, default_at, lookup) }?;
 
 	let count = tree.count as usize;
 
@@ -292,20 +353,28 @@ pub unsafe fn sorted_definitions(
 pub unsafe fn sorted_definitions_report(
 	schema: NonNull<sys::CEconItemSchema>,
 	default: NonNull<sys::CEconItemDefinition>,
+	lookup: Lookup<'_>,
 ) -> String {
 	use std::fmt::Write;
 
 	let schema_ptr = schema.as_ptr();
 
 	// SAFETY: As for `sorted_definitions`.
-	let (tree, schema_default) = unsafe {
+	let (bindings_tree, schema_default, default_at) = unsafe {
 		(
 			(&raw const (*schema_ptr).m_mapItemsSorted)
 				.cast::<Tree>()
 				.read(),
 			(&raw const (*schema_ptr).m_pDefaultItemDefinition).read(),
+			default_offset(schema_ptr, default),
 		)
 	};
+
+	// SAFETY: As for `sorted_definitions`.
+	let found = default_at.and_then(|at| unsafe { find_map(schema_ptr, at, lookup) });
+
+	// The map found, or else the tree at the bindings' offset.
+	let tree = found.map_or(bindings_tree, |(_, tree)| tree);
 
 	let mut report = String::new();
 
@@ -316,6 +385,39 @@ pub unsafe fn sorted_definitions_report(
 		std::mem::offset_of!(sys::CEconItemSchema, m_pDefaultItemDefinition),
 		schema_default,
 		default.as_ptr(),
+	);
+
+	// Every slot where a consistent header lies, for placing the map when none
+	// is found.
+	let consistent_at: Vec<usize> = default_at
+		.map(|at| {
+			let first = std::mem::offset_of!(sys::CEconItemSchema, m_mapItemsSorted);
+
+			(first..=at.saturating_sub(size_of::<Tree>()))
+				.step_by(align_of::<Tree>())
+				.filter(|&offset| {
+					// SAFETY: As in `find_map`.
+					consistent(&unsafe {
+						schema_ptr
+							.cast::<u8>()
+							.add(offset)
+							.cast::<Tree>()
+							.read_unaligned()
+					})
+				})
+				.collect()
+		})
+		.unwrap_or_default();
+
+	let _ = writeln!(
+		report,
+		"map found at offset {:?}, consistent tree headers at offsets {consistent_at:?}; the tree below is {}",
+		found.map(|(offset, _)| offset),
+		if found.is_some() {
+			"the one found"
+		} else {
+			"at the bindings' offset"
+		},
 	);
 
 	let _ = writeln!(
@@ -335,8 +437,7 @@ pub unsafe fn sorted_definitions_report(
 	let _ = writeln!(
 		report,
 		"checks: default found at offset {:?}, memory set {}, aligned {}, elements == memory {}, allocation_count in range {}, last_alloc in range {}, count in range {}, root in range {}",
-		// SAFETY: As for this function.
-		unsafe { default_offset(schema_ptr, default) },
+		default_at,
 		!tree.memory.is_null(),
 		tree.memory.is_aligned(),
 		tree.elements == tree.memory,
@@ -361,7 +462,7 @@ pub unsafe fn sorted_definitions_report(
 	}
 
 	// SAFETY: As for this function.
-	let walked = unsafe { sorted_definitions(schema, default) };
+	let walked = unsafe { sorted_definitions(schema, default, lookup) };
 
 	let _ = match &walked {
 		Some(definitions) => writeln!(report, "walk: {} definitions", definitions.len()),
