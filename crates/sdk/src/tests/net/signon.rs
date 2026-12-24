@@ -2,7 +2,7 @@
 //! built by hand from their layouts.
 
 use super::*;
-use crate::net::outgoing::{Details, walk};
+use crate::net::outgoing::{Details, rewrite, walk};
 
 /// A `svc_CreateStringTable` of 345 bits: `modelprecache`, of 4096 entries at
 /// most with 2 bits of the user data's byte, holding an empty string with a
@@ -18,6 +18,70 @@ const SERVER_INFO: &str = concat!(
 
 /// A `net_SignonState` of 46 bits: state 3, at a spawn count of 7.
 const SIGNON_STATE: &str = "c6c001000000";
+
+#[test]
+fn a_block_rewritten_for_another_level_keeps_its_other_messages() {
+	let [info, tick, created, state] = block();
+	let mut sent = BitWriter::new();
+
+	for message in [&info, &tick, &created, &state] {
+		sent.write_bits(message);
+	}
+
+	let rewritten = rewrite(sent.reader(), |message, mut at| {
+		let mut out = BitWriter::new();
+
+		at.skip(MESSAGE_TYPE_BITS as usize).ok()?;
+
+		match message.id {
+			MessageId::SERVER_INFO => {
+				let mut info = ServerInfo::read(&mut at).ok()?;
+
+				info.map_name = c"cp_another_one".to_owned();
+				info.write(&mut out);
+			}
+
+			MessageId::CREATE_STRING_TABLE => {
+				let table = CreateStringTable::read(&mut at).ok()?;
+
+				table
+					.with_entries(&[entry(Some(&[0]))])
+					.ok()?
+					.write(&mut out)
+					.ok()?;
+			}
+
+			_ => return None,
+		}
+
+		Some(out)
+	})
+	.unwrap();
+
+	let found: Vec<_> = walk(rewritten.reader())
+		.map(|message| (message.id, message.bits))
+		.collect();
+
+	// The name grew by 6 bytes. The table lost an entry of 150 bits, and a
+	// byte of the length of its data.
+	assert_eq!(
+		found,
+		[
+			(MessageId::SERVER_INFO, info.len() + 8 * 6),
+			(MessageId::TICK, tick.len()),
+			(MessageId::CREATE_STRING_TABLE, created.len() - 158),
+			(MessageId::SIGNON_STATE, state.len()),
+		]
+	);
+
+	// The tick and the state are the bits they were, where they now are.
+	assert_eq!(part(&rewritten, found[0].1, tick.len()), tick);
+
+	assert_eq!(
+		part(&rewritten, rewritten.len() - state.len(), state.len()),
+		state
+	);
+}
 
 #[test]
 fn a_server_info_reads_as_its_fields_and_writes_the_same_bits() {
@@ -206,6 +270,27 @@ fn bits(hex: &str, len: usize) -> BitWriter {
 
 	all.write_bytes(&bytes);
 	all.reader().read_bits(len).unwrap()
+}
+
+/// The messages of a block a client signs on with, each on its own: the
+/// server's details, a tick, [`MODEL_TABLE`] and the state that ends the
+/// block.
+fn block() -> [BitWriter; 4] {
+	let mut info = BitWriter::new();
+	let mut tick = BitWriter::new();
+
+	server_info().write(&mut info);
+	tick.write_ubits(MessageId::TICK.get().into(), MESSAGE_TYPE_BITS);
+	tick.write_i32(1200);
+	tick.write_u16(1500);
+	tick.write_u16(20);
+
+	[
+		info,
+		tick,
+		written(&read_table(&bits(MODEL_TABLE, 345))),
+		bits(SIGNON_STATE, 46),
+	]
 }
 
 #[test]
@@ -511,24 +596,14 @@ fn table(entries: u16, max_entries: u16, data: &BitWriter) -> CreateStringTable 
 
 #[test]
 fn the_walk_sizes_sign_on_messages_as_they_are_written() {
-	let mut info = BitWriter::new();
-	let mut tick = BitWriter::new();
-
-	server_info().write(&mut info);
-	tick.write_ubits(MessageId::TICK.get().into(), MESSAGE_TYPE_BITS);
-	tick.write_i32(1200);
-	tick.write_u16(1500);
-	tick.write_u16(20);
-
-	let created = written(&read_table(&bits(MODEL_TABLE, 345)));
-	let state = bits(SIGNON_STATE, 46);
-	let mut block = BitWriter::new();
+	let [info, tick, created, state] = block();
+	let mut sent = BitWriter::new();
 
 	for message in [&info, &tick, &created, &state] {
-		block.write_bits(message);
+		sent.write_bits(message);
 	}
 
-	let mut messages = walk(block.reader());
+	let mut messages = walk(sent.reader());
 
 	let found: Vec<_> = messages
 		.by_ref()

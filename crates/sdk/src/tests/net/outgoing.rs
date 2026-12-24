@@ -75,6 +75,95 @@ fn a_message_cut_short_ends_the_walk_unparsed() {
 	}
 }
 
+#[test]
+fn a_message_the_walk_cannot_read_refuses_a_rewrite() {
+	let first = Print { text: c"first" }.encode().unwrap();
+
+	// A type with no layout here.
+	let mut unknown = message(MessageId::new(33).unwrap());
+
+	unknown.write_u32(0x1234_5678);
+
+	let stream = concat([&first, &unknown]);
+
+	assert_eq!(
+		rewrite(stream.reader(), |_, _| panic!("no message is offered")),
+		None
+	);
+}
+
+#[test]
+fn a_rewrite_copies_the_messages_around_a_replacement_of_another_size() {
+	let print = Print { text: c"first" }.encode().unwrap();
+	let pause = SetPause { paused: true }.encode().unwrap();
+	let view = SetView { entity: 1500 }.encode().unwrap();
+	let command = StringCmd {
+		command: c"echo hi",
+	}
+	.encode()
+	.unwrap();
+
+	let stream = concat([&print, &pause, &command]);
+	let mut offered = Vec::new();
+
+	let rewritten = rewrite(stream.reader(), |message, mut at| {
+		// The reader is at the message's type, with the rest of the bits.
+		let start = stream.len() - at.remaining();
+
+		offered.push((start, at.read_ubits(MESSAGE_TYPE_BITS), message.bits));
+		(message.id == MessageId::SET_PAUSE).then(|| view.clone())
+	});
+
+	// The view's 17 bits in place of the pause's 7 move the command by 10.
+	assert_eq!(rewritten, Some(concat([&print, &view, &command])));
+
+	assert_eq!(
+		offered,
+		[
+			(0, Ok(7), print.len()),
+			(print.len(), Ok(11), pause.len()),
+			(print.len() + pause.len(), Ok(4), command.len()),
+		]
+	);
+}
+
+#[test]
+fn a_rewrite_that_replaces_nothing_copies_every_bit() {
+	let messages = [
+		Print { text: c"first" }.encode().unwrap(),
+		SetPause { paused: true }.encode().unwrap(),
+		SetView { entity: 3 }.encode().unwrap(),
+	];
+
+	let stream = concat(&messages);
+
+	assert_eq!(rewrite(stream.reader(), |_, _| None), Some(stream.clone()));
+
+	// From the reader's position, past the first message.
+	let mut reader = stream.reader();
+
+	reader.skip(messages[0].len()).unwrap();
+	assert_eq!(rewrite(reader, |_, _| None), Some(concat(&messages[1..])));
+
+	assert_eq!(
+		rewrite(BitWriter::new().reader(), |_, _| None),
+		Some(BitWriter::new())
+	);
+}
+
+#[test]
+fn bits_left_after_the_last_message_refuse_a_rewrite() {
+	let mut stream = SetPause { paused: true }.encode().unwrap();
+
+	// A packet's padding to whole bytes.
+	stream.write_ubits(0, 1);
+
+	assert_eq!(
+		rewrite(stream.reader(), |_, _| panic!("no message is offered")),
+		None
+	);
+}
+
 /// Writes `messages` one after another.
 fn concat<'a>(messages: impl IntoIterator<Item = &'a BitWriter>) -> BitWriter {
 	let mut out = BitWriter::new();

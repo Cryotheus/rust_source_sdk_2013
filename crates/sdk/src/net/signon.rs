@@ -5,10 +5,10 @@
 //! The engine sends both in the block of encoded messages a client gets
 //! through `SendData` as it starts to sign on. [`ServerInfo`] and
 //! [`CreateStringTable`] are for code that changes such a block on its way to
-//! the client: each reads a message's fields, and writes the whole message
-//! again. What the engine wrote comes out of `write` bit for bit, so a caller
-//! that compares the two knows that a message was understood before it
-//! changes a field.
+//! the client, as [`rewrite`](super::outgoing::rewrite) lets it: each reads a
+//! message's fields, and writes the whole message again. What the engine wrote
+//! comes out of `write` bit for bit, so a caller that compares the two knows
+//! that a message was understood before it changes a field.
 //!
 //! Neither type is a [`NetMessage`](super::NetMessage), so neither can be sent
 //! on its own, and [`messages`](super::messages) has no type for these
