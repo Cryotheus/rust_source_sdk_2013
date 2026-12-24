@@ -1,5 +1,6 @@
 //! Tests of `crate::hooks::channel`: pre hooks of `SendNetMsg`, `SendData` and
-//! `SendDatagram` on a mock channel, through the mock SourceHook and KHook.
+//! `SendDatagram` on a mock channel, through the mock SourceHook and KHook, and
+//! the names of the buffers the hooks pass on.
 
 use super::*;
 use crate::test_support::harness::{Harness, on_both};
@@ -9,7 +10,7 @@ use source_sdk_2013::net::{MessageId, NetMessage};
 use source_sdk_2013::raw::abi::VTABLE_SLOT_SIZE;
 use source_sdk_2013::test_support::net::MockMessage;
 use std::cell::RefCell;
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 thread_local! {
@@ -76,6 +77,44 @@ enum Seen {
 
 	/// The channel's `SendNetMsg` had the message write these bits.
 	Queued(BitWriter),
+}
+
+#[test]
+fn a_buffers_name_is_copied_up_to_its_terminator_or_the_limit() {
+	let mut buffer = named(c"block".as_ptr());
+
+	assert_eq!(sent(&mut buffer).debug_name(), Some(c"block".to_owned()));
+
+	let mut buffer = named(ptr::null());
+
+	assert_eq!(sent(&mut buffer).debug_name(), None);
+
+	// A name without a terminator is read no further than the limit, well
+	// within these bytes.
+	let unterminated = [b'x' as c_char; 80];
+	let mut buffer = named(unterminated.as_ptr());
+
+	assert_eq!(
+		sent(&mut buffer).debug_name(),
+		Some(CString::new([b'x'; MAX_DEBUG_NAME_BYTES]).unwrap())
+	);
+}
+
+#[test]
+fn a_buffers_name_is_told_from_its_prefix_and_from_a_longer_name() {
+	let mut buffer = named(c"block".as_ptr());
+	let data = sent(&mut buffer);
+
+	assert!(data.debug_name_is(c"block"));
+	assert!(!data.debug_name_is(c"blo"));
+	assert!(!data.debug_name_is(c"blocks"));
+	assert!(!data.debug_name_is(c"clock"));
+	assert!(!data.debug_name_is(c""));
+
+	// A buffer without a name is not even named nothing.
+	let mut buffer = named(ptr::null());
+
+	assert!(!sent(&mut buffer).debug_name_is(c""));
 }
 
 #[test]
@@ -157,6 +196,15 @@ fn mock_vtable<V>(functions: &[(usize, *mut c_void)]) -> *mut *mut c_void {
 	}
 
 	Vec::leak(slots).as_mut_ptr()
+}
+
+/// A buffer of no bits, which the engine gave the name at `name`, or none if
+/// it is null.
+fn named(name: *const c_char) -> BfWrite {
+	BfWrite {
+		debug_name: name,
+		..BfWrite::written(&[], 0)
+	}
 }
 
 /// The listener, which notes what it saw, copying and encoding all of it.
@@ -387,6 +435,11 @@ fn sends_reach_the_listener_before_the_channel() {
 
 		hooks.remove(api);
 	});
+}
+
+/// The buffer as the hooks pass it to a listener.
+fn sent(buffer: &mut BfWrite) -> SentBits<'_> {
+	SentBits::new(NonNull::from(buffer).cast())
 }
 
 /// A slot no test expects to be called, which aborts the test process.
