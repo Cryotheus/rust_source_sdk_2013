@@ -294,8 +294,9 @@ struct RoutedSends {
 }
 
 /// Encoded messages the engine is sending through a channel, in one of its
-/// buffers, which the listener copies only if it needs them. Valid only for
-/// the call.
+/// buffers, which the listener, or the callback of
+/// [`MetamodApi::decide_channel_data`], copies only if it needs them. Valid
+/// only for the call.
 #[doc(alias("bf_write"))]
 #[derive(Debug, Clone, Copy)]
 pub struct SentBits<'a> {
@@ -329,7 +330,7 @@ impl SentBits<'_> {
 	pub fn copy(&self) -> Option<BitWriter> {
 		// SAFETY: The engine's buffer is live for the call, and its storage holds
 		// the bytes it describes, word-aligned as `bf_write` stores them, which
-		// nothing writes to while the listener runs.
+		// nothing writes to while the listener or callback runs.
 		unsafe { BfWrite::read_back(BfWrite::from_sys(self.buffer)) }.map(BitWriter::from)
 	}
 
