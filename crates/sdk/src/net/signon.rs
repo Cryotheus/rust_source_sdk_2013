@@ -440,7 +440,8 @@ pub struct ServerInfo {
 
 	/// The MD5 of the level's map file, less its header and entities, which
 	/// the client compares with that of its own file before it loads the
-	/// level.
+	/// level. [`checksummed_lumps`](crate::bsp::checksummed_lumps) yields the
+	/// bytes it covers.
 	pub map_md5: [u8; 16],
 
 	/// The client's player slot, from 0.

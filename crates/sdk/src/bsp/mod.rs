@@ -4,6 +4,7 @@
 //! models, and leaf versions zero and one. Required lumps may be raw or Source
 //! LZMA. Unsupported layouts and malformed compressed streams are errors.
 //! [`entity_lump_bytes`] reads the version-zero entity payload, borrowing raw data.
+//! [`checksummed_lumps`] yields the stored bytes the engine's map checksum covers.
 //! No Source NAV file, native interface or engine context is used.
 //!
 //! A leaf is a structural partition, not a collision-free room. Brush details,
@@ -436,6 +437,31 @@ fn bound(value: usize, limit: usize, resource: Resource) -> Result<(), Error> {
 		return Err(Error::Budget { resource, limit });
 	}
 	Ok(())
+}
+
+/// The bytes of a map file that the engine's map checksum covers: the stored
+/// bytes of lumps 1 to 63, a lump at a time in the order of their indices.
+/// Lumps without bytes are left out.
+///
+/// The engine tells a client which map a level runs on by an MD5 over these
+/// bytes, in `svc_ServerInfo`, and the client compares it with the same sum
+/// over its own file before it loads the level. The header and lump 0, the
+/// entities, are not covered, so that a server may change a map's entities.
+/// A compressed lump is yielded as the file stores it, not expanded. The
+/// caller does the hashing.
+///
+/// Shares the decoder's header and directory checks: anything but a BSP 19 or
+/// 20 within `limits` is an error, and so is a lump whose range lies outside
+/// the file, an [`Invalid::LumpRange`].
+pub fn checksummed_lumps(
+	bytes: &[u8],
+	limits: Limits,
+) -> Result<impl Iterator<Item = &[u8]>, Error> {
+	let mut work = Work::new(limits.work);
+	let directory = lumps::Directory::read(bytes, limits, &mut work)?;
+	Ok((raw::LUMP_ENTITIES + 1..raw::LUMP_COUNT)
+		.map(move |id| directory.stored(id))
+		.filter(|stored| !stored.is_empty()))
 }
 
 /// Returns an owned copy of [`entity_lump_bytes`] that can outlive the BSP.
