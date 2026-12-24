@@ -344,10 +344,12 @@ impl SentBits<'_> {
 	pub fn debug_name(&self) -> Option<CString> {
 		let name = self.debug_name_ptr()?;
 
-		// SAFETY: `bf_write`'s constructors set the name to null or to the string
-		// they are given, and the engine gives its buffers string literals of its
-		// own module, which stays loaded, as this library gives its own. No byte
-		// past the name's terminator is read.
+		// SAFETY: A `bf_write` keeps the address of the name it is given, by its
+		// constructor or `SetDebugName`, for diagnostics to print. So whoever
+		// sends the buffer, the engine or another module, keeps a terminated
+		// string there for the call: the engine's names and this library's are
+		// string literals of their modules, which stay loaded. No byte past the
+		// name's terminator is read.
 		let bytes = (0..MAX_DEBUG_NAME_BYTES)
 			.map(|offset| unsafe { name.add(offset).read() })
 			.take_while(|&byte| byte != 0)
