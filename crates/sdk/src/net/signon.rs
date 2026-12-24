@@ -35,7 +35,9 @@
 //!
 //! [`CreateStringTable::with_entries`] writes entries in order, each with its
 //! whole string, which clients read as they read the engine's.
-//! [`CreateStringTable::read_entries`] reads every form. The engine compresses
+//! [`CreateStringTable::read_entries`] reads the other forms too, except a
+//! shared start after an entry without a string, since it is not known here
+//! what such an entry leaves among the last strings. The engine compresses
 //! the data of its large tables, which is opaque here: it is kept and written
 //! as it was sent, and its entries are not read.
 
