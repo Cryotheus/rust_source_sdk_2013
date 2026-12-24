@@ -113,6 +113,12 @@ impl<'a> Directory<'a> {
 			usize::try_from(entry.expanded).map_err(|_| invalid(id, Compression::ExpandedSize))?;
 		Lump::framed(id, stored, expanded, entry.version, budget)
 	}
+
+	/// A lump's bytes as the file stores them, compressed or not.
+	pub(super) fn stored(&self, id: usize) -> &'a [u8] {
+		let entry = self.entries[id];
+		&self.bytes[entry.start..entry.end]
+	}
 }
 
 #[derive(Clone, Copy, Default)]

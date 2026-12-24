@@ -8,9 +8,10 @@
 //! [`ValveEngine::net_channel`](crate::interfaces::ValveEngine::net_channel)
 //! returns a client's channel. Typed messages are in [`messages`]; any other
 //! message can be sent as a [`messages::Raw`]. [`outgoing`] reads what the
-//! engine itself sends. [`per_viewer`] changes what each client receives of
-//! an entity's networked variables. [`files`] covers the files a client sends
-//! when [asked](NetChannel::request_file).
+//! engine itself sends, and [`signon`] reads and re-encodes two of the
+//! messages a client signs on with. [`per_viewer`] changes what each client
+//! receives of an entity's networked variables. [`files`] covers the files a
+//! client sends when [asked](NetChannel::request_file).
 
 pub mod cheats;
 pub mod events;
@@ -19,6 +20,7 @@ pub mod incoming;
 pub mod messages;
 pub mod outgoing;
 pub mod per_viewer;
+pub mod signon;
 pub mod steam_voice;
 
 #[cfg(test)]

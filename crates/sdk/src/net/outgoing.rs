@@ -14,6 +14,8 @@
 //! type and size of each, and the fields of the kinds that tell what a client
 //! is sent: user messages, game events, entity messages, temporary entities,
 //! sounds, entity updates, string table changes, console text and ticks.
+//! [`rewrite`] copies encoded messages with others in place of some, for code
+//! that changes what the engine gave `SendData` before the channel takes it.
 //!
 //! # Encodings
 //!
@@ -37,7 +39,9 @@
 //! The layouts of the other kinds are inferred: no public header describes
 //! them, and they are the layouts TF2's demos, which record what clients
 //! receive, are read with. Where a header's constant applies, the width
-//! agrees with it.
+//! agrees with it. [`signon`](super::signon) reads and writes two of them,
+//! `svc_ServerInfo` and `svc_CreateStringTable`, and the walk reads those two
+//! with its types.
 //!
 //! - `net_Tick`: the tick in 32 bits, then the frame time and its deviation in
 //!   16 bits each.
@@ -97,6 +101,7 @@ use super::messages::{
 	SOUND_INDEX_BITS, VOICE_LENGTH_BITS,
 };
 
+use super::signon::{CreateStringTable, ServerInfo};
 use super::{MESSAGE_TYPE_BITS, MessageId};
 use crate::NotThreadSafe;
 use crate::bitbuf::{BitReader, BitWriter, Overflow};
@@ -462,19 +467,7 @@ fn read_fields(id: MessageId, reader: &mut BitReader<'_>) -> Result<Option<Detai
 		},
 
 		MessageId::SERVER_INFO => {
-			// From the protocol to the number of classes, the map's MD5, then from
-			// the player's slot to the platform.
-			reader.skip(16 + 32 + 1 + 1 + 32 + 16)?;
-			reader.skip(16 * 8)?;
-			reader.skip(8 + 8 + 32 + 8)?;
-
-			// The game's directory, and the map's, sky's and host's names.
-			for _ in 0..4 {
-				skip_string(reader)?;
-			}
-
-			// Whether the server is a replay server.
-			reader.skip(1)?;
+			ServerInfo::read(reader)?;
 			Details::Other
 		}
 
@@ -495,23 +488,7 @@ fn read_fields(id: MessageId, reader: &mut BitReader<'_>) -> Result<Option<Detai
 		}
 
 		MessageId::CREATE_STRING_TABLE => {
-			skip_string(reader)?;
-
-			let most = reader.read_u16()?;
-
-			// The number of entries.
-			reader.skip(most.checked_ilog2().unwrap_or(0) as usize + 1)?;
-
-			let length = reader.read_var_u32()?;
-
-			// A fixed size of user data, in bytes and in bits.
-			if reader.read_bit()? {
-				reader.skip(12 + 4)?;
-			}
-
-			// Whether the data is compressed.
-			reader.skip(1)?;
-			reader.skip(length as usize)?;
+			CreateStringTable::read(reader)?;
 			Details::Other
 		}
 
@@ -698,6 +675,56 @@ fn read_payload(reader: &mut BitReader<'_>) -> Result<BitWriter, Overflow> {
 	let length = reader.read_ubits(PAYLOAD_LENGTH_BITS)?;
 
 	reader.read_bits(length as usize)
+}
+
+/// Copies the encoded messages `reader` holds from its position, with the
+/// messages `replace` returns in place of those it chooses.
+///
+/// `replace` is called for each message [`walk`] finds, in order, with the
+/// message as the walk reports it and a reader that starts at the message's
+/// first bit, its type, and goes on to the end of the bits given. The bits it
+/// returns take the message's place: they must be a whole message, its type
+/// included, since the client parses them where the message was, and nothing
+/// checks them. `None` keeps the message's own bits. Messages are not aligned
+/// to bytes, so bits of another length move every message after them, each
+/// of which is still copied bit for bit.
+///
+/// Returns `None`, for the caller to send what it was given, if the walk ends
+/// at a message it cannot read, which [`Details::Unparsed`] marks, or leaves
+/// bits after the last message; `replace` is not called then. That suits the
+/// blocks the engine sends whole through `SendData`, such as the one a client
+/// signs on with, which hold messages and nothing else, and not packets,
+/// which are padded to whole bytes.
+pub fn rewrite(
+	reader: BitReader<'_>,
+	mut replace: impl FnMut(&EncodedMessage, BitReader<'_>) -> Option<BitWriter>,
+) -> Option<BitWriter> {
+	let mut messages = walk(reader.clone());
+	let found: Vec<_> = messages.by_ref().collect();
+
+	let unparsed = found
+		.last()
+		.is_some_and(|message| message.details == Details::Unparsed);
+
+	if unparsed || messages.remaining() != 0 {
+		return None;
+	}
+
+	let mut source = reader;
+	let mut out = BitWriter::with_capacity(source.remaining());
+
+	for message in &found {
+		match replace(message, source.clone()) {
+			Some(bits) => {
+				out.write_bits(&bits);
+				source.skip(message.bits).ok()?;
+			}
+
+			None => out.write_bits(&source.read_bits(message.bits).ok()?),
+		}
+	}
+
+	Some(out)
 }
 
 /// Passes over a string and its terminator.

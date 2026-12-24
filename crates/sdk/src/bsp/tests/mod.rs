@@ -1,6 +1,8 @@
 mod compression;
 
-use super::{Bsp, Child, Coverage, Error, HalfSpace, Invalid, Limits, Resource, Side};
+use super::{
+	Bsp, Child, Coverage, Error, HalfSpace, Invalid, Limits, Resource, Side, checksummed_lumps,
+};
 
 struct Fixture {
 	bytes: Vec<u8>,
@@ -43,6 +45,47 @@ fn append_lump(bytes: &mut Vec<u8>, id: usize, data: &[u8]) -> usize {
 	put_i32(bytes, 12 + id * 16, data.len() as i32);
 	bytes.extend_from_slice(data);
 	start
+}
+
+#[test]
+fn checksummed_lumps_are_stored_bytes_in_index_order_without_header_or_entities() {
+	let mut bytes = three_regions().bytes;
+	let entities = append_lump(&mut bytes, 0, b"{\n\"classname\" \"worldspawn\"\n}\n\0");
+	let pak = append_lump(&mut bytes, 40, b"pak");
+	// Stored after a lump of a higher index, and marked compressed.
+	append_lump(&mut bytes, 2, b"texdata");
+	put_i32(&mut bytes, 8 + 2 * 16 + 12, 99);
+	let covered = |bytes: &[u8]| {
+		checksummed_lumps(bytes, Limits::default())
+			.unwrap()
+			.map(<[u8]>::to_vec)
+			.collect::<Vec<_>>()
+	};
+	let lumps = covered(&bytes);
+	// Lumps 1, 2, 5, 10, 14 and 40; the fixture's planes are 40 bytes.
+	assert_eq!(
+		lumps.iter().map(Vec::len).collect::<Vec<_>>(),
+		[40, 7, 64, 168, 48, 3]
+	);
+	assert_eq!(lumps[1], b"texdata");
+	assert_eq!(lumps[5], b"pak");
+	let mut edited = bytes.clone();
+	edited[entities] = b'[';
+	put_i32(&mut edited, 1032, 8);
+	assert_eq!(covered(&edited), lumps);
+	edited[pak] = b'P';
+	assert_ne!(covered(&edited), lumps);
+}
+
+#[test]
+fn checksummed_lumps_outside_the_file_are_rejected() {
+	let mut bytes = three_regions().bytes;
+	append_lump(&mut bytes, 40, b"pak");
+	put_i32(&mut bytes, 12 + 40 * 16, 4);
+	assert_eq!(
+		checksummed_lumps(&bytes, Limits::default()).err(),
+		Some(Error::Invalid(Invalid::LumpRange { lump: 40 }))
+	);
 }
 
 #[test]
