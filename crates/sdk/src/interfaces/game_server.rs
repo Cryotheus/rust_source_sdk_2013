@@ -161,6 +161,51 @@ impl<'s> GameClient<'s> {
 		unsafe { vcall!(self.as_const() => IClient_GetRate()) }
 	}
 
+	/// Has the client sign on again from the start, as the engine has every
+	/// client do when a level changes. Returns whether the engine was asked:
+	/// `false`, with nothing done, for a client without a channel, such as a
+	/// bot, SourceTV's own client, or a slot whose connection is gone. The
+	/// engine's function uses the client's channel without checking that there
+	/// is one, and crashes the server on such a client.
+	///
+	/// The engine calls the game's `ClientDisconnect` for a client that had got
+	/// its server info, which has no effect while the client's player entity
+	/// does not exist yet, and frees the entity in the client's edict. It
+	/// discards everything the client's channel has queued, file transfers
+	/// included, puts the client back in its connected state, and tells the
+	/// client's game to start signing on again. The client answers as it did
+	/// when it first connected, and the engine sends it the server info anew.
+	///
+	/// The client stays the one it was: its user ID, slot and edict are kept,
+	/// none of its game event listeners is removed, and no `player_disconnect`
+	/// event is raised.
+	///
+	/// The engine does this itself from inside its handling of a client's
+	/// sign-on message, so a hook on that message may do it as well. The rest of
+	/// the client's packet is then not processed.
+	///
+	/// # Safety
+	///
+	/// This must be called on the server's main thread, for a connected client
+	/// of the game server, never for a client of SourceTV's server. Nothing may
+	/// hold the client's player entity, or a reference into it, across the call.
+	/// The game's and every plugin's client-disconnect callbacks run inside the
+	/// call, so the caller must hold no borrow or lock that they take. In a hook
+	/// on one of the client's incoming messages, the message's bytes are gone
+	/// when this returns, as the engine frees the channel's receive buffers, so
+	/// the caller must read nothing of the message afterwards.
+	#[doc(alias("Reconnect"))]
+	pub unsafe fn reconnect(self) -> bool {
+		if self.net_channel().is_none() {
+			return false;
+		}
+
+		// SAFETY: As for `slot`, and the client has the channel the engine's
+		// function uses. The caller vouches for the rest.
+		unsafe { vcall!(self.as_ptr() => IClient_Reconnect()) };
+		true
+	}
+
 	/// The client's player slot, from 0.
 	#[doc(alias("GetPlayerSlot"))]
 	pub fn slot(self) -> c_int {
