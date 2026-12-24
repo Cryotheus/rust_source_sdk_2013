@@ -96,7 +96,7 @@ use source_sdk_2013::raw::net::outgoing::{
 
 use source_sdk_2013::{Server, ServerBinding, sys};
 use std::cell::Cell;
-use std::ffi::c_int;
+use std::ffi::{CStr, CString, c_int};
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
@@ -104,6 +104,10 @@ use std::ptr::NonNull;
 /// callback-scoped server, the channel, and what is sent, before the channel
 /// takes it. A panic is caught.
 pub type ChannelSendFn = for<'s> fn(Server<'s>, NetChannel<'s>, &ChannelSend<'_>);
+
+/// The most bytes [`SentBits::debug_name`] reads of a buffer's name, so that
+/// a name without a terminator cannot run on.
+const MAX_DEBUG_NAME_BYTES: usize = 63;
 
 /// `INetChannel::SendData`.
 const SEND_DATA: VirtualFunction<SendData> = VirtualFunction::new(SEND_DATA_SLOT);
@@ -327,6 +331,60 @@ impl SentBits<'_> {
 		// the bytes it describes, word-aligned as `bf_write` stores them, which
 		// nothing writes to while the listener runs.
 		unsafe { BfWrite::read_back(BfWrite::from_sys(self.buffer)) }.map(BitWriter::from)
+	}
+
+	/// The name the engine gave the buffer for its own diagnostics, such as the
+	/// one of the block a client is sent as it connects, or `None` if it has
+	/// none. A name longer than 63 bytes is cut there.
+	///
+	/// The names are the engine's own and may change with it, so a decision must
+	/// not rest on a name alone. [`Self::debug_name_is`] tests for one name
+	/// without copying it.
+	#[doc(alias("GetDebugName"))]
+	pub fn debug_name(&self) -> Option<CString> {
+		let name = self.debug_name_ptr()?;
+
+		// SAFETY: `bf_write`'s constructors set the name to null or to the string
+		// they are given, and the engine gives its buffers string literals of its
+		// own module, which stays loaded, as this library gives its own. No byte
+		// past the name's terminator is read.
+		let bytes = (0..MAX_DEBUG_NAME_BYTES)
+			.map(|offset| unsafe { name.add(offset).read() })
+			.take_while(|&byte| byte != 0)
+			.collect::<Vec<_>>();
+
+		// The bytes end before the first terminator.
+		CString::new(bytes).ok()
+	}
+
+	/// Whether the engine named the buffer `name`: false for a buffer without a
+	/// name.
+	///
+	/// The buffer's name is compared in place, up to the first byte that
+	/// differs, so this allocates nothing, where [`Self::debug_name`] copies the
+	/// name. As there, a decision must not rest on a name alone.
+	pub fn debug_name_is(&self, name: &CStr) -> bool {
+		let Some(given) = self.debug_name_ptr() else {
+			return false;
+		};
+
+		// SAFETY: As for `debug_name`. Each byte read follows bytes equal to
+		// `name`'s, none of which is a terminator, so it is within the buffer's
+		// name, terminator included.
+		name.to_bytes_with_nul()
+			.iter()
+			.enumerate()
+			.all(|(offset, &byte)| unsafe { given.add(offset).read() } == byte)
+	}
+
+	/// The address of the buffer's name, or `None` if it has none.
+	fn debug_name_ptr(&self) -> Option<NonNull<u8>> {
+		let buffer = BfWrite::from_sys(self.buffer).as_ptr();
+
+		// SAFETY: The engine's buffer is live for the call, and only read.
+		let name = unsafe { (&raw const (*buffer).debug_name).read() };
+
+		NonNull::new(name.cast_mut().cast())
 	}
 }
 
