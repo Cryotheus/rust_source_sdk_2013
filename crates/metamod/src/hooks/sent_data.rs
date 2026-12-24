@@ -81,6 +81,12 @@
 //! was superseded. With Metamod 2.0, KHook tells the hooks that run before the
 //! function nothing of it.
 //!
+//! Another hook on the method that overrides or supersedes the call, whether
+//! this plugin's or another's, can replace what the engine is told of a
+//! dropped block, so that it counts as refused after all. The
+//! [hook module](crate::hook) says whose value a call returns with each
+//! library.
+//!
 //! # When to install
 //!
 //! The engine creates a channel for each player as they connect, so install
