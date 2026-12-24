@@ -305,7 +305,7 @@ pub struct SentBits<'a> {
 
 impl SentBits<'_> {
 	/// The engine's buffer, which holds the messages for the call.
-	const fn new(buffer: NonNull<sys::bf_write>) -> Self {
+	pub(crate) const fn new(buffer: NonNull<sys::bf_write>) -> Self {
 		Self {
 			buffer,
 			_call: PhantomData,

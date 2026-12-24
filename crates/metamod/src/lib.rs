@@ -102,6 +102,10 @@ pub use hooks::replaced_message as replaced_message_hooks;
 
 #[cfg(feature = "sdk")]
 #[doc(hidden)]
+pub use hooks::sent_data as sent_data_hooks;
+
+#[cfg(feature = "sdk")]
+#[doc(hidden)]
 pub use hooks::sent_message as sent_message_hooks;
 
 #[cfg(feature = "sdk")]
