@@ -452,7 +452,16 @@ fn bound(value: usize, limit: usize, resource: Resource) -> Result<(), Error> {
 ///
 /// Shares the decoder's header and directory checks: anything but a BSP 19 or
 /// 20 within `limits` is an error, and so is a lump whose range lies outside
-/// the file, an [`Invalid::LumpRange`].
+/// the file, an [`Invalid::LumpRange`]. Every entry of the directory is
+/// checked, so the entity lump and a lump without bytes are errors too when
+/// their entries point outside the file, though the engine reads neither for
+/// its sum.
+///
+/// Of `limits`, only [`Limits::input_bytes`] and 64 units of [`Limits::work`]
+/// are used. The default of the first, 64 MiB, refuses some of TF2's own maps,
+/// which the engine sums like any other: a caller that wants the sum of
+/// whatever map a level runs on raises it, to the length of `bytes` for one.
+/// Nothing is copied or expanded here, so a larger input costs no more memory.
 pub fn checksummed_lumps(
 	bytes: &[u8],
 	limits: Limits,
