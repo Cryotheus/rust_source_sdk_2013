@@ -37,7 +37,9 @@
 //! The layouts of the other kinds are inferred: no public header describes
 //! them, and they are the layouts TF2's demos, which record what clients
 //! receive, are read with. Where a header's constant applies, the width
-//! agrees with it.
+//! agrees with it. [`signon`](super::signon) reads and writes two of them,
+//! `svc_ServerInfo` and `svc_CreateStringTable`, and the walk reads those two
+//! with its types.
 //!
 //! - `net_Tick`: the tick in 32 bits, then the frame time and its deviation in
 //!   16 bits each.
@@ -97,6 +99,7 @@ use super::messages::{
 	SOUND_INDEX_BITS, VOICE_LENGTH_BITS,
 };
 
+use super::signon::{CreateStringTable, ServerInfo};
 use super::{MESSAGE_TYPE_BITS, MessageId};
 use crate::NotThreadSafe;
 use crate::bitbuf::{BitReader, BitWriter, Overflow};
@@ -462,19 +465,7 @@ fn read_fields(id: MessageId, reader: &mut BitReader<'_>) -> Result<Option<Detai
 		},
 
 		MessageId::SERVER_INFO => {
-			// From the protocol to the number of classes, the map's MD5, then from
-			// the player's slot to the platform.
-			reader.skip(16 + 32 + 1 + 1 + 32 + 16)?;
-			reader.skip(16 * 8)?;
-			reader.skip(8 + 8 + 32 + 8)?;
-
-			// The game's directory, and the map's, sky's and host's names.
-			for _ in 0..4 {
-				skip_string(reader)?;
-			}
-
-			// Whether the server is a replay server.
-			reader.skip(1)?;
+			ServerInfo::read(reader)?;
 			Details::Other
 		}
 
@@ -495,23 +486,7 @@ fn read_fields(id: MessageId, reader: &mut BitReader<'_>) -> Result<Option<Detai
 		}
 
 		MessageId::CREATE_STRING_TABLE => {
-			skip_string(reader)?;
-
-			let most = reader.read_u16()?;
-
-			// The number of entries.
-			reader.skip(most.checked_ilog2().unwrap_or(0) as usize + 1)?;
-
-			let length = reader.read_var_u32()?;
-
-			// A fixed size of user data, in bytes and in bits.
-			if reader.read_bit()? {
-				reader.skip(12 + 4)?;
-			}
-
-			// Whether the data is compressed.
-			reader.skip(1)?;
-			reader.skip(length as usize)?;
+			CreateStringTable::read(reader)?;
 			Details::Other
 		}
 

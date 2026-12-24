@@ -6,7 +6,9 @@
 //!
 //! Messages the engine sends to keep a client's state, such as snapshots,
 //! string tables, and the sign-on sequence, have no type here: sending one
-//! out of turn desynchronizes the client. [`Raw`] sends anything else.
+//! out of turn desynchronizes the client, and [`signon`](super::signon) only
+//! reads and re-encodes two of them, in what the engine itself is sending.
+//! [`Raw`] sends anything else.
 //!
 //! [`NetChannel`]: super::NetChannel
 
