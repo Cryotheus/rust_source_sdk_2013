@@ -50,6 +50,7 @@ pub mod next_bot;
 pub mod objectives;
 pub mod objects;
 pub mod observer;
+pub mod particle_definitions;
 pub mod player;
 pub mod projectiles;
 pub mod ragdolls;

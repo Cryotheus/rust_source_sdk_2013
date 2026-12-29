@@ -35,6 +35,7 @@ pub mod max_health;
 pub mod medigun;
 pub mod melee;
 pub mod observer;
+pub mod particle_definitions;
 pub mod physics_collision;
 pub mod physics_update;
 pub mod placement;
