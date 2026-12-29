@@ -14,9 +14,10 @@
 //!
 //! The function is not virtual, and the game does not export it, so
 //! [`ParticleDefinitions::resolve`] finds it in the game server module through
-//! its mangled symbol, which needs an unstripped `server_srv.so`. A stripped
-//! symbol, or a file that differs from the loaded module, fail closed. On
-//! Windows it is not found yet, and resolving always fails.
+//! its mangled symbol on Linux, which needs an unstripped `server_srv.so`, and
+//! through a signature of its code on Windows. A stripped symbol, a file that
+//! differs from the loaded module, and a signature that no function matches, or
+//! more than one, fail closed.
 //!
 //! `RecreateDictionary` is a member function with no arguments that returns
 //! nothing, called as `extern "C"` with the manager as its first argument, the
