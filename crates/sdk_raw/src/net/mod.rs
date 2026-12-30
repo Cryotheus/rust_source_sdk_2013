@@ -6,6 +6,7 @@ pub mod files;
 pub mod incoming;
 pub mod outgoing;
 pub mod per_viewer;
+pub mod source_tv;
 
 use std::ffi::c_int;
 

@@ -13,7 +13,8 @@
 //! one a fired event, without firing it.
 //!
 //! Only the game server's clients are covered. SourceTV's spectators are
-//! clients of SourceTV's own server, of another class.
+//! clients of SourceTV's own server, whose stream
+//! [`source_tv`](super::source_tv) covers.
 
 #[cfg(test)]
 #[path = "../tests/net/events.rs"]

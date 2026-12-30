@@ -37,9 +37,10 @@
 //! server's main thread, and not while the plugin is paused or after it
 //! unloads, so events sent then reach their clients. Only the game server's
 //! clients are covered: SourceTV's spectators are clients of SourceTV's own
-//! server, of another class. With Metamod 2.0, when `FireGameEvent` is
-//! already detoured by another plugin, KHook adds the hook from its worker
-//! thread, so the events just after an install can pass unseen.
+//! server, whose stream [`source_tv`](crate::hooks::source_tv) covers. With
+//! Metamod 2.0, when `FireGameEvent` is already detoured by another plugin,
+//! KHook adds the hook from its worker thread, so the events just after an
+//! install can pass unseen.
 
 #[cfg(test)]
 #[path = "../tests/hooks/delivery.rs"]

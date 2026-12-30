@@ -7,15 +7,16 @@
 //!
 //! [`net::messages::UserMessage`](crate::net::messages::UserMessage) sends a
 //! user message to one client through its channel instead, without the checks
-//! here.
+//! here, and [`send_to_client`] with them.
 
 pub mod messages;
 
 use crate::bitbuf::BitWriter;
 use crate::edicts::Edict;
 use crate::entities::Entity;
-use crate::net::EncodeError;
-use crate::net::messages::MAX_MESSAGE_DATA_BYTES;
+use crate::interfaces::game_server::GameClient;
+use crate::net::messages::{MAX_MESSAGE_DATA_BYTES, UserMessage as UserNetMessage};
+use crate::net::{EncodeError, Reliability, SendError};
 use crate::server::{InterfaceError, Server};
 use sdk_raw::bitbuf::BfWrite;
 use sdk_raw::user_messages::RecipientFilter;
@@ -243,6 +244,44 @@ pub enum UserMessageError {
 	NotNetworked,
 }
 
+/// The type the game registered `message` with, and its payload, once its size
+/// is checked against the registered one.
+fn encode(
+	server: Server<'_>,
+	message: &(impl UserMessage + ?Sized),
+) -> Result<(u8, BitWriter), UserMessageError> {
+	let name = message.name();
+	let registered = server
+		.server_game_dll()?
+		.user_messages()
+		.find(|registered| registered.name.as_c_str() == name)
+		.ok_or_else(|| UserMessageError::Unknown(name.to_owned()))?;
+	let mut data = BitWriter::new();
+
+	message.write(&mut data)?;
+
+	let bytes = data.byte_len();
+
+	match registered.size {
+		Some(expected) if bytes != expected => {
+			return Err(UserMessageError::WrongSize {
+				name: name.to_owned(),
+				expected,
+				bytes,
+			});
+		}
+
+		_ => EncodeError::check_len("user message data", bytes, MAX_MESSAGE_DATA_BYTES)?,
+	}
+
+	// User message types fit in a byte, as the net message carrying them
+	// sends them in one.
+	let id =
+		u8::try_from(registered.index).map_err(|_| UserMessageError::Unknown(name.to_owned()))?;
+
+	Ok((id, data))
+}
+
 /// Copies a payload into the buffer a message began with, then ends it.
 fn finish(
 	engine: *mut sys::IVEngineServer,
@@ -278,46 +317,46 @@ pub fn send(
 	recipients: &Recipients,
 	message: &(impl UserMessage + ?Sized),
 ) -> Result<(), UserMessageError> {
-	let name = message.name();
-	let registered = server
-		.server_game_dll()?
-		.user_messages()
-		.find(|registered| registered.name.as_c_str() == name)
-		.ok_or_else(|| UserMessageError::Unknown(name.to_owned()))?;
-	let mut data = BitWriter::new();
-
-	message.write(&mut data)?;
-
-	let bytes = data.byte_len();
-
-	match registered.size {
-		Some(expected) if bytes != expected => {
-			return Err(UserMessageError::WrongSize {
-				name: name.to_owned(),
-				expected,
-				bytes,
-			});
-		}
-
-		_ => EncodeError::check_len("user message data", bytes, MAX_MESSAGE_DATA_BYTES)?,
-	}
-
-	// User message types fit in a byte, as the net message carrying them
-	// sends them in one.
-	let id = c_int::try_from(registered.index)
-		.ok()
-		.filter(|&id| id <= u8::MAX.into())
-		.ok_or_else(|| UserMessageError::Unknown(name.to_owned()))?;
+	let (id, data) = encode(server, message)?;
 	let engine = server.valve_engine()?;
 	let filter = recipients.filter();
 
 	// SAFETY: `Server::new` guarantees the interface is live. The filter
 	// outlives the message, which ends before this returns, and nothing runs
 	// between its beginning and end but the payload's copy.
-	let buffer =
-		unsafe { vcall!(engine.as_ptr() => IVEngineServer_UserMessageBegin(filter.as_raw(), id)) };
+	let buffer = unsafe {
+		vcall!(engine.as_ptr() => IVEngineServer_UserMessageBegin(filter.as_raw(), id.into()))
+	};
 
 	finish(engine.as_ptr(), buffer, &data)
+}
+
+/// Sends a user message to one client through its channel, checked as [`send`]
+/// checks it. This reaches the clients of SourceTV's own server, SourceTV's
+/// spectators, whom no [`Recipients`] can name, at once rather than with
+/// SourceTV's delayed stream.
+///
+/// Hooks on the messages the game sends do not see it. A client without a
+/// channel, such as a bot, fails with [`UserMessageError::NotStarted`].
+pub fn send_to_client(
+	server: Server<'_>,
+	client: GameClient<'_>,
+	reliability: Reliability,
+	message: &(impl UserMessage + ?Sized),
+) -> Result<(), UserMessageError> {
+	let (message_type, data) = encode(server, message)?;
+	let channel = client.net_channel().ok_or(UserMessageError::NotStarted)?;
+	let message = UserNetMessage {
+		message_type,
+		data: &data,
+	};
+
+	channel
+		.send_with(&message, reliability)
+		.map_err(|error| match error {
+			SendError::Encode(error) => error.into(),
+			SendError::TooLarge { .. } => UserMessageError::Overflow,
+		})
 }
 
 /// Sends a message to an entity's client-side object, as the game's

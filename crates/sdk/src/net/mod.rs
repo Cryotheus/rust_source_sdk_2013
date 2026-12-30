@@ -21,6 +21,7 @@ pub mod messages;
 pub mod outgoing;
 pub mod per_viewer;
 pub mod signon;
+pub mod source_tv;
 pub mod steam_voice;
 
 #[cfg(test)]
