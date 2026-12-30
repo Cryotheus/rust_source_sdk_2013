@@ -207,9 +207,10 @@ static WRITE_PROP_LIST: AtomicUsize = AtomicUsize::new(0);
 /// Why a property could not get per-client values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum AddError {
-	/// The property is not a single value of a type the engine encodes alone,
-	/// such as an array or a nested table.
-	#[error("the property is not a single value")]
+	/// The property is neither a single value of a type the engine encodes
+	/// alone, nor an array of as many elements of one each time, as a nested
+	/// table or an array that sends its length is not.
+	#[error("the property is not a single value, nor an array of them")]
 	NotAValue,
 
 	/// A slot already holds the property.
@@ -376,6 +377,12 @@ pub struct ViewerCall {
 	/// `m_AnimOverlay`, which share `DT_Animationlayer`'s.
 	pub occurrence: c_int,
 
+	/// Which element of an array property the value is of, or 0 for a single
+	/// value. The handler runs for each element in turn, until it gives one no
+	/// value: an array is sent only with a value for each of its elements, and
+	/// otherwise as it was packed.
+	pub element: c_int,
+
 	/// The entity index of the player of the client written to, or 0 for a
 	/// write that is no game client's, such as SourceTV's or a demo's.
 	pub viewer: c_int,
@@ -384,7 +391,8 @@ pub struct ViewerCall {
 	pub object_id: c_int,
 
 	/// Where the handler writes the value to send, as the member of the
-	/// `DVariant` that matches the property's type: zeroed, with `m_Type` set.
+	/// `DVariant` that matches the property's type, or its elements' for an
+	/// array: zeroed, with `m_Type` set.
 	pub value: *mut sys::DVariant,
 
 	/// Whether the entity enters the client's view with this write, which
@@ -670,10 +678,12 @@ pub unsafe fn add(
 /// value to send for each, which [`ViewerCall::target`] tells apart. A
 /// property nested several times in a class's table, such as a field of
 /// `m_AnimOverlay`'s layers, is written at each place, which
-/// [`ViewerCall::occurrence`] tells apart.
+/// [`ViewerCall::occurrence`] tells apart. An array property, such as
+/// `m_ragPos`, is written whole, with a value from `handler` for each of its
+/// elements, which [`ViewerCall::element`] tells apart.
 ///
 /// Fails with [`AddError::NotAValue`] if `props` is empty or holds a property
-/// that is not a single value, and with [`AddError::AlreadyAdded`] if it holds
+/// that is neither a single value nor an array of a fixed number of them, and with [`AddError::AlreadyAdded`] if it holds
 /// one twice, or one a slot holds already.
 ///
 /// # Safety
@@ -728,17 +738,8 @@ pub unsafe fn add_many_keyed(
 	for (index, prop) in props.iter().enumerate() {
 		let prop = prop.as_ptr().cast_const();
 
-		// SAFETY: The property is live, and its field read without a reference.
-		let kind = unsafe { (&raw const (*prop).m_Type).read() };
-
-		if !matches!(
-			kind,
-			sys::SendPropType_DPT_Int
-				| sys::SendPropType_DPT_Float
-				| sys::SendPropType_DPT_Vector
-				| sys::SendPropType_DPT_VectorXY
-				| sys::SendPropType_DPT_String
-		) {
+		// SAFETY: The property is live, as the caller promises.
+		if unsafe { elements(prop) }.is_none() {
 			return Err(AddError::NotAValue);
 		}
 
@@ -795,6 +796,12 @@ pub fn any_added() -> bool {
 	SLOTS
 		.iter()
 		.any(|slot| !slot.props.load(Ordering::Acquire).is_null())
+}
+
+/// How many bits the engine sends the length of an array of `count` elements,
+/// above 0, in (`SendProp::GetNumArrayLengthBits`).
+const fn array_length_bits(count: c_int) -> c_int {
+	count.ilog2() as c_int + 1
 }
 
 /// Makes a patch of the `call` at `site`, of `original`, to call `hook`
@@ -901,27 +908,84 @@ fn drop_payload(payload: Box<dyn Any + Send>) {
 	}
 }
 
-/// Encodes `value`, of `prop`'s type, as the engine does, into its words and
-/// bits, or `None` if it does not fit.
+/// The single value `prop` sends, or each of its elements for an array: the
+/// property describing it, and how many there are for an array. `None` for a
+/// property that is neither, such as a nested table, an array of arrays, or an
+/// array that tells its length as it is sent.
 ///
 /// # Safety
 ///
-/// `prop` must be a live property of a single value, and `value` hold a value
-/// of its type the engine can encode.
+/// `prop` must be a live property.
+unsafe fn elements(prop: *const sys::SendProp) -> Option<(*const sys::SendProp, Option<c_int>)> {
+	// SAFETY: As the caller promises; the field is read without a reference.
+	let single = |prop: *const sys::SendProp| unsafe {
+		matches!(
+			(&raw const (*prop).m_Type).read(),
+			sys::SendPropType_DPT_Int
+				| sys::SendPropType_DPT_Float
+				| sys::SendPropType_DPT_Vector
+				| sys::SendPropType_DPT_VectorXY
+				| sys::SendPropType_DPT_String
+		)
+	};
+
+	if single(prop) {
+		return Some((prop, None));
+	}
+
+	// SAFETY: As above.
+	let (kind, element, length, count) = unsafe {
+		(
+			(&raw const (*prop).m_Type).read(),
+			(&raw const (*prop).m_pArrayProp).read().cast_const(),
+			(&raw const (*prop).m_ArrayLengthProxy).read(),
+			(&raw const (*prop).m_nElements).read(),
+		)
+	};
+
+	(kind == sys::SendPropType_DPT_Array
+		&& !element.is_null()
+		&& length.is_none()
+		&& count > 0
+		&& single(element))
+	.then_some((element, Some(count)))
+}
+
+/// Encodes `values`, of `prop`'s type, one after another, as the engine does,
+/// into their words and bits, or `None` if they do not fit: the elements of
+/// an array of `array` of them, which `Array_Encode` writes after their
+/// number, or without it, a single value.
+///
+/// # Safety
+///
+/// `prop` must be a live property of a single value, or an array's elements'
+/// (see [`elements`]), and `values` hold values of its type the engine can
+/// encode.
 unsafe fn encode(
 	prop: *const sys::SendProp,
-	value: &mut sys::DVariant,
+	values: &mut [sys::DVariant],
+	array: Option<c_int>,
 	object_id: c_int,
 ) -> Option<(Vec<u32>, usize)> {
 	// SAFETY: As the caller promises.
 	let fns = prop_type_fns(unsafe { (&raw const (*prop).m_Type).read() })?;
 
 	let mut words = [0_u32; ENCODE_WORDS];
+
+	if let Some(count) = array {
+		words[0] = count.cast_unsigned();
+	}
+
 	let mut writer = BfWrite::empty(&mut words);
 
-	// SAFETY: The encoders of single values read only the variant and the
-	// property, and write to the buffer within its bytes.
-	unsafe { (fns.encode)(ptr::null(), value, prop, writer.as_raw(), object_id) };
+	// The engine's encoders keep the bits before those they write.
+	writer.cur_bit = array.map_or(0, array_length_bits);
+
+	for value in values {
+		// SAFETY: The encoders of single values read only the variant and the
+		// property, and write to the buffer within its bytes.
+		unsafe { (fns.encode)(ptr::null(), value, prop, writer.as_raw(), object_id) };
+	}
 
 	let bits = usize::try_from(writer.cur_bit).ok()?;
 
@@ -1275,50 +1339,65 @@ unsafe fn rewrite(
 
 			sent.push(target.flat as c_int);
 
-			// SAFETY: A `DVariant` of zeros is a valid value of every member.
-			let mut value: sys::DVariant = unsafe { mem::zeroed() };
-
 			// SAFETY: The property is live.
-			value.m_Type = unsafe { (&raw const (*prop).m_Type).read() };
-
-			let call = ViewerCall {
-				prop,
-				target: target.prop as c_int,
-				occurrence: target.occurrence as c_int,
-				viewer,
-				object_id,
-				value: &raw mut value,
-				entering,
-				table,
-				written: list.as_ptr(),
-				written_count: list.len() as c_int,
-				packed: data.as_ptr(),
-				packed_bytes: data.len(),
-				packed_start: range.start,
-				packed_end: range.end,
-				key_int,
+			let Some((single, array)) = (unsafe { elements(prop) }) else {
+				continue;
 			};
 
-			// SAFETY: `add_many` leaked the box, which `remove` frees only while
-			// no write runs.
-			let replace = catch_unwind(AssertUnwindSafe(|| unsafe { (*handler)(call) }));
+			let count = array.unwrap_or(1);
 
-			let replace = match replace {
-				Ok(replace) => replace,
+			let given = (0..count).map_while(|element| {
+				// SAFETY: A `DVariant` of zeros is a valid value of every member.
+				let mut value: sys::DVariant = unsafe { mem::zeroed() };
 
-				Err(payload) => {
-					drop_payload(payload);
-					false
-				}
-			};
+				// SAFETY: The property is live.
+				value.m_Type = unsafe { (&raw const (*single).m_Type).read() };
 
-			if !replace {
+				let call = ViewerCall {
+					prop,
+					target: target.prop as c_int,
+					occurrence: target.occurrence as c_int,
+					element,
+					viewer,
+					object_id,
+					value: &raw mut value,
+					entering,
+					table,
+					written: list.as_ptr(),
+					written_count: list.len() as c_int,
+					packed: data.as_ptr(),
+					packed_bytes: data.len(),
+					packed_start: range.start,
+					packed_end: range.end,
+					key_int,
+				};
+
+				// SAFETY: `add_many` leaked the box, which `remove` frees only while
+				// no write runs.
+				let replace = catch_unwind(AssertUnwindSafe(|| unsafe { (*handler)(call) }));
+
+				let replace = match replace {
+					Ok(replace) => replace,
+
+					Err(payload) => {
+						drop_payload(payload);
+						false
+					}
+				};
+
+				replace.then_some(value)
+			});
+			let mut given = given.collect::<Vec<_>>();
+
+			// An array is only sent with a value for each of its elements.
+			if given.len() != count as usize {
 				continue;
 			}
 
-			// SAFETY: The handler wrote a value of the property's type, as
+			// SAFETY: The handler wrote values of the property's type, as
 			// `add_many`'s caller promised.
-			if let Some((value_words, value_bits)) = unsafe { encode(prop, &mut value, object_id) }
+			if let Some((value_words, value_bits)) =
+				unsafe { encode(single, &mut given, array, object_id) }
 			{
 				values.push((range, value_words, value_bits));
 			}

@@ -71,8 +71,9 @@ pub use sdk_raw::net::per_viewer::MAX_PER_VIEWER_PROPS;
 /// Why a property could not get per-client values.
 #[derive(Debug, thiserror::Error)]
 pub enum PerViewerError {
-	/// The property is not a single value, such as an array or a nested table.
-	#[error("`{name}` is {kind}, which has no single value to send")]
+	/// The property is neither a single value nor an array of a fixed number
+	/// of them, such as a nested table.
+	#[error("`{name}` is {kind}, which has no value to send of its own")]
 	NotAValue {
 		/// The property's name.
 		name: String,
@@ -123,10 +124,15 @@ impl PerViewerOverride {
 	/// value of another type than the property's is not sent, and neither is
 	/// a value after the callback panics.
 	///
+	/// For a [`PropKind::Array`] property of a fixed number of elements, such as
+	/// a ragdoll's `m_ragPos`, the callback gives a value for each element, which
+	/// [`Viewed::element`] tells apart, in turn: the array is sent with them only
+	/// if it gives each one, and as it was packed once it returns `None`.
+	///
 	/// The callback runs for every write of a covered entity to every client,
 	/// on any thread, as the [module](self) describes, so it should be cheap.
 	///
-	/// Fails if the property is not a single value, if this plugin already
+	/// Fails if the property is neither, if this plugin already
 	/// gives it per-client values or has installed [`MAX_PER_VIEWER_PROPS`]
 	/// overrides, or if the engine's writes cannot be patched.
 	pub fn install<F>(
@@ -186,7 +192,11 @@ impl PerViewerOverride {
 		let mut kinds = Vec::with_capacity(props.len());
 
 		for &prop in props {
-			let kind = prop.kind();
+			// An array is sent a value for each of its elements.
+			let kind = prop
+				.array_prop()
+				.filter(|_| prop.kind() == PropKind::Array)
+				.map_or(prop.kind(), SendProp::kind);
 
 			if !SentValue::sendable(kind) {
 				return Err(PerViewerError::NotAValue {
@@ -234,6 +244,7 @@ impl PerViewerOverride {
 				triggered,
 				target: usize::try_from(call.target).unwrap_or(0),
 				occurrence: usize::try_from(call.occurrence).unwrap_or(0),
+				element: usize::try_from(call.element).unwrap_or(0),
 				// SAFETY: As above.
 				packed_int: unsafe { call.packed_int() },
 				key_int: call.key_int,
@@ -241,8 +252,8 @@ impl PerViewerOverride {
 
 			match callback(viewed) {
 				Some(value) if value.kind() == kind => {
-					// SAFETY: The value is of the property's type, which the
-					// engine encodes from the variant, and a string is `'static`.
+					// SAFETY: The value is of the property's type, or its elements',
+					// which the engine encodes from the variant, and a string is `'static`.
 					unsafe { value.write(kind, call.value) };
 					true
 				}
@@ -270,7 +281,12 @@ impl PerViewerOverride {
 				}
 
 				match error {
-					AddError::NotAValue => PerViewerError::NoProps,
+					// An array that tells its length as it is sent, as the kinds of
+					// the rest were checked above.
+					AddError::NotAValue => PerViewerError::NotAValue {
+						name: names(),
+						kind: PropKind::Array,
+					},
 					AddError::AlreadyAdded => PerViewerError::AlreadyOverridden { name: names() },
 					AddError::Full => PerViewerError::Full,
 				}
@@ -448,11 +464,18 @@ pub struct Viewed {
 	triggered: bool,
 	target: usize,
 	occurrence: usize,
+	element: usize,
 	packed_int: Option<i32>,
 	key_int: Option<i32>,
 }
 
 impl Viewed {
+	/// Which element of an array property is asked for, or 0 for a single
+	/// value.
+	pub const fn element(self) -> usize {
+		self.element
+	}
+
 	/// Whether the entity enters the client's view with this write: the
 	/// client creates it, or takes it up again after it lay dormant, from every
 	/// property this write carries.

@@ -858,6 +858,49 @@ impl<'s> PhysicsObject<'s> {
 		Ok(())
 	}
 
+	/// Puts the object at `position` in the world, turned to `angles`
+	/// (`SetPosition`), as a teleport does: without sweeping what lies between,
+	/// and, for one whose motion is disabled, without waking it, so the game is
+	/// told of no new place, as it is for one the library moves
+	/// (`VPhysicsUpdate`). Traces against a ragdoll meet its objects where they
+	/// are (`CRagdollProp::TestCollision`), and so meet it there at once.
+	///
+	/// Only call this outside of VPhysics' simulation, as the
+	/// [type's documentation](Self#vphysics-simulation) says. Fails as it says
+	/// too, without moving the object, and with
+	/// [`PhysicsObjectError::Simulating`] within a [`PhysicsCallbackScope`], and
+	/// with [`PhysicsObjectError::NotFinite`] for a position or angles the
+	/// library could not place it at.
+	///
+	/// # Panics
+	///
+	/// As [`collisions_enabled`](Self::collisions_enabled).
+	#[doc(alias("SetPosition"))]
+	pub fn set_position(self, position: Vector, angles: QAngle) -> Result<(), PhysicsObjectError> {
+		if PhysicsCallbackScope::is_entered() {
+			return Err(PhysicsObjectError::Simulating);
+		}
+
+		if !position.is_finite()
+			|| ![angles.pitch, angles.yaw, angles.roll]
+				.into_iter()
+				.all(f32::is_finite)
+		{
+			return Err(PhysicsObjectError::NotFinite);
+		}
+
+		let object = self.live()?;
+		let position = sys::Vector::from(position);
+		let angles = sys::QAngle::from(angles);
+
+		// SAFETY: As for `set_collisions_enabled`, with a readable vector and
+		// angles, which the method only reads.
+		unsafe {
+			vcall!(object.as_ptr() => IPhysicsObject_SetPosition(&raw const position, &raw const angles, true))
+		};
+		Ok(())
+	}
+
 	/// Sets the object's velocity in the world, in units a second, and its
 	/// angular velocity, in degrees a second about its own axes
 	/// (`SetVelocity`), as the game sets a grenade's as it bounces off a player
@@ -936,6 +979,10 @@ pub enum PhysicsObjectError {
 	/// The entity is marked for deletion.
 	#[error("the entity holding the physics object is marked for deletion")]
 	MarkedForDeletion,
+
+	/// The position or angles given are not finite.
+	#[error("the position or angles are not finite")]
+	NotFinite,
 
 	/// The call came within a [`PhysicsCallbackScope`], while VPhysics
 	/// simulates.
