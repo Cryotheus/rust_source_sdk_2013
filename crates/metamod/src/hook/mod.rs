@@ -1,6 +1,6 @@
 //! Hooks on C++ virtual functions, through the hooking library of whichever
-//! Metamod:Source runs the plugin: SourceHook in 1.12 builds 1226 through 1229, and
-//! KHook in 2.0 builds 1469 through 1490.
+//! Metamod:Source runs the plugin: SourceHook in 1.12 builds 1226 through 1232,
+//! and KHook in 2.0 builds 1469 through 1496.
 //!
 //! A [`VirtualFunction`] names a function by its vtable slot and
 //! [`Signature`], like SourceHook's `SH_DECL_MANUALHOOK` and KHook's
@@ -26,12 +26,12 @@
 //! - Removing a hook stops its handler at once. Once a vtable slot has no
 //!   handler of a timing left, the library's hook of that timing leaves the
 //!   slot, and the next handler installs it again. This is done under
-//!   SourceHook, and under KHook in Metamod 2.0 build 1490, which reports its
-//!   build through its `metamod_version` console variable to plugins built
-//!   with the `sdk` feature. There, KHook removes the hook from its own thread
-//!   shortly after, and keeps a detour on the slot, which costs far less than
-//!   the hook. The build is the count of commits Metamod was built from, so a
-//!   custom build of the same count is taken for build 1490.
+//!   SourceHook, and under KHook in Metamod 2.0 builds 1490 through 1496, which
+//!   report their build through the `metamod_version` console variable to
+//!   plugins built with the `sdk` feature. There, KHook removes the hook from
+//!   its own thread shortly after, and keeps a detour on the slot, which costs
+//!   far less than the hook. The build is the count of commits Metamod was built from, so a
+//!   custom build of the same count is taken for the official one.
 //! - Other 2.0 builds keep the library's hook until the plugin unloads: those
 //!   before 1490 mishandle a plugin that removed hooks of its own, and later
 //!   ones are not known to cope yet. There, each call still goes through the
@@ -39,11 +39,13 @@
 //!   little on every call of a function the game calls very often.
 //! - Putting the library's hook back is not free under KHook. Each time, the
 //!   plugin keeps a few bytes for good, and Metamod remembers one more hook
-//!   until the plugin unloads. KHook's worker thread inserts the hook, and it
-//!   inserts one waiting hook, of any plugin's, every 5 milliseconds or more,
-//!   so the new handler misses the calls made until then. A plugin that often
-//!   removes the last handler of a function and adds one again should keep
-//!   one handler on it instead.
+//!   until the plugin unloads. Before build 1493, KHook's worker thread
+//!   inserts the hook, and it inserts one waiting hook, of any plugin's, every
+//!   5 milliseconds or more, so the new handler misses the calls made until
+//!   then. From build 1493, that is so only for a function that is running as
+//!   the hook is added, and KHook inserts other hooks at once. A plugin that
+//!   often removes the last handler of a function and adds one again should
+//!   keep one handler on it instead.
 //! - A handler that removes the last hook of its own function's timing leaves
 //!   the library's hook in place until the plugin next adds or removes a hook
 //!   outside the handlers of that function.
@@ -589,10 +591,11 @@ impl MetamodApi<'_> {
 	/// stay installed and call into the unloaded library, so there the call is
 	/// needed. From build 1474, Metamod removes them itself as it unloads the
 	/// plugin, and the call is a plugin removing hooks of its own, which only
-	/// build 1490 is known to cope with: build 1474 then never unloads the
-	/// library, and builds 1475 through 1489 can skip hooks, leave the library
-	/// loaded, or crash as they unload it. Does nothing under SourceHook, which
-	/// installs none. Hooks added afterwards install new detours.
+	/// builds 1490 through 1496 are known to cope with: build 1474 then never
+	/// unloads the library, and builds 1475 through 1489 can skip hooks, leave
+	/// the library loaded, or crash as they unload it. Does nothing under
+	/// SourceHook, which installs none. Hooks added afterwards install new
+	/// detours.
 	pub fn remove_function_hooks(self) {
 		if let Some(mut registry) = Registry::current(self) {
 			registry.remove_detours();

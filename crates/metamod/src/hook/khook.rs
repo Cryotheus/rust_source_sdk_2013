@@ -1,4 +1,4 @@
-//! Hooks through KHook, in Metamod 2.0 builds 1469 through 1490.
+//! Hooks through KHook, in Metamod 2.0 builds 1469 through 1496.
 //!
 //! KHook calls a hook's functions as the hooked function, with its arguments,
 //! and finds the hook's site through the context it was installed with.
@@ -20,9 +20,9 @@
 //! would wait for ever and never unload the library. From 1475, it reports it
 //! at once, but until 1489, Metamod's unload removed IDs from the set it was
 //! walking through, which could skip hooks, leave the library loaded, or
-//! crash. Build 1490 walks a copy. So hooks on vtable slots are only removed
-//! here under a Metamod that reports itself as a build known to cope (see
-//! [`releases_slot_hooks`]); under any other, they stay until the unload.
+//! crash. From build 1490, it walks a copy. So hooks on vtable slots are only
+//! removed here under a Metamod that reports itself as a build known to cope
+//! (see [`releases_slot_hooks`]); under any other, they stay until the unload.
 //!
 //! The removal is asynchronous: KHook's own thread removes the hook once no
 //! call of the function runs, while the main thread goes on. A synchronous
@@ -41,6 +41,16 @@
 //! [`MetamodApi::remove_function_hooks`](crate::MetamodApi::remove_function_hooks).
 //! From build 1474, Metamod tracks them too, so their removal there is a
 //! plugin removing hooks of its own, as above: safe from build 1490 only.
+//!
+//! KHook inserts the first hook on a function at once. Before build 1493, it
+//! left later ones to its worker thread if asked to, as it is here. From build
+//! 1493, it tries to insert those at once too, and leaves to the worker only
+//! hooks on a function that is running.
+//!
+//! From build 1493, KHook also writes the original functions back into every
+//! vtable slot it ever hooked as Metamod shuts down, after it unloaded the
+//! plugins. A hooked vtable must thus stay mapped until then, even if the
+//! plugin removed its hooks: one of the game's, not one of a plugin's own.
 
 use super::signature::{HookReturn, Signature, Thunks, nothing};
 use super::site::{Site, on_main_thread};
@@ -61,13 +71,14 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 /// The Metamod 2.0 builds known to unload a plugin that removed hooks of its
 /// own on vtable slots: those whose unload walks a copy of the plugin's hook
 /// IDs, with a KHook that reports the removal of a hook it no longer has.
-/// Later builds are not assumed to, until they are checked.
+/// Later builds are not assumed to, until they are checked. Neither the unload
+/// nor KHook's removals changed from build 1490 to 1496.
 ///
 /// A build is the count of commits in the history Metamod was built from,
 /// which names the official builds of its main history only. Metamod gives
 /// plugins nothing else to tell builds apart by, so a custom build or a fork
 /// of the same count is trusted as that build.
-const RELEASING_BUILDS: RangeInclusive<u32> = 1490..=1490;
+const RELEASING_BUILDS: RangeInclusive<u32> = 1490..=1496;
 
 /// The latest `IKHook` Metamod gave the plugin.
 static KHOOK: AtomicPtr<IKHook> = AtomicPtr::new(ptr::null_mut());
@@ -438,8 +449,9 @@ pub(super) fn releases_slot_hooks(api: MetamodApi<'_>) -> bool {
 /// Removes the detours `ids`, which [`install_function`] added, so that no
 /// detour calls into the unloaded library under a Metamod before build 1474,
 /// which keeps no record of them. Call it before the plugin's `Unload`
-/// returns. From build 1474, Metamod removes them itself, and only build 1490
-/// copes with the plugin removing them first (see the [module](self)).
+/// returns. From build 1474, Metamod removes them itself, and only the
+/// [`RELEASING_BUILDS`] cope with the plugin removing them first (see the
+/// [module](self)).
 pub(super) fn remove_detours(ids: Vec<KHookId>) {
 	if ids.is_empty() {
 		return;

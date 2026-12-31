@@ -19,7 +19,7 @@
 	#define RUST_SHELL_LISTEN_LEVELS cpp_metamod_listen_levels_stable
 #else
 	#if METAMOD_PLAPI_VERSION != 18
-		#error "The dev Metamod shell requires the plugin API 18 headers of 2.0, as in builds 1469 through 1472"
+		#error "The dev Metamod shell requires the plugin API 18 headers of 2.0, as in builds 1469 through 1496"
 	#endif
 
 	static_assert(offsetof(MetamodVersionInfo, pl_min) == 8);

@@ -1,5 +1,5 @@
 //! Raw KHook definitions, the dev channel's hooking library, from the
-//! `third_party/khook/include/khook.hpp` of 2.0 builds 1469 through 1472.
+//! `third_party/khook/include/khook.hpp` of 2.0 builds 1469 through 1496.
 //!
 //! [`IKHook`] declares no virtual destructor and overloads no method, so its
 //! methods occupy vtable slots in declaration order under the MSVC and Itanium

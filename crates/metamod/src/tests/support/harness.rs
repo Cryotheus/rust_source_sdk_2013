@@ -35,7 +35,7 @@ thread_local! {
 
 /// The build a harness's Metamod 2.0 reports itself as, unless the test sets
 /// another: the latest known.
-pub(crate) const DEV_BUILD: u32 = 1490;
+pub(crate) const DEV_BUILD: u32 = 1496;
 
 /// A running Metamod of one version, through mocks of its API and hooking
 /// library.

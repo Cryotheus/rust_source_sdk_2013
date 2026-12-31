@@ -809,9 +809,9 @@ fn khook_keeps_hooks_on_builds_that_do_not_cope() {
 		HookAction::Ignore
 	}
 
-	// Just below and just above the build known to cope, and a Metamod whose
+	// Just below and just above the builds known to cope, and a Metamod whose
 	// build the plugin cannot read.
-	for build in [Some(DEV_BUILD - 1), Some(DEV_BUILD + 1), None] {
+	for build in [Some(1489), Some(DEV_BUILD + 1), None] {
 		let harness = Harness::new(MetamodVersion::Dev1469);
 
 		harness.set_metamod_build(build);
