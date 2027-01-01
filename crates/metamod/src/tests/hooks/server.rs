@@ -1,5 +1,5 @@
-//! Tests of `crate::hooks::server`: `GameFrame`, `Think` and
-//! `SetServerHibernation` hooks on a mock `IServerGameDLL`, through the mock
+//! Tests of `crate::hooks::server`: `GameFrame`, `GetGameDescription`, `Think`
+//! and `SetServerHibernation` hooks on a mock `IServerGameDLL`, through the mock
 //! SourceHook and KHook.
 
 use super::*;
@@ -12,10 +12,13 @@ use source_sdk_2013::sys;
 use std::cell::RefCell;
 
 /// The size of the mock `IServerGameDLL`'s vtable, every slot of which
-/// holds [`game_frame`]: up to `SetServerHibernation`, the last hooked.
+/// holds [`game_frame`], but for [`game_description`]'s: up to `SetServerHibernation`, the last hooked.
 const SLOTS: usize = SET_SERVER_HIBERNATION_SLOT + 1;
 
 thread_local! {
+	/// What [`describe`] returns.
+	static DESCRIPTION: RefCell<Option<CString>> = const { RefCell::new(None) };
+
 	/// What ran during the frames since the last [`run_frame`], in order.
 	static FRAMES: RefCell<Vec<(&'static str, bool)>> = const { RefCell::new(Vec::new()) };
 
@@ -42,6 +45,47 @@ fn before_think(_server: Server<'_>, final_tick: bool) {
 /// A binding to a game server exporting only the mock of [`game_dll`].
 fn binding() -> ServerBinding {
 	tf2_binding(game_server_factory)
+}
+
+fn describe(_server: Server<'_>) -> Option<CString> {
+	DESCRIPTION.with_borrow(Clone::clone)
+}
+
+/// The description a caller of the mock's hooked `GetGameDescription` reads.
+fn described(harness: &Harness, game_dll: ServerGameDll<'_>) -> CString {
+	let description =
+		harness.call::<GetGameDescription>(game_dll.as_ptr(), GET_GAME_DESCRIPTION.index(), ());
+
+	// SAFETY: The game's description is static, and the hook keeps its own until
+	// the next call.
+	unsafe { CStr::from_ptr(description) }.to_owned()
+}
+
+#[test]
+fn descriptions_replace_the_games_while_the_callback_returns_one() {
+	on_both(|harness| {
+		let api = harness.api();
+		let scope = ();
+		let game_dll = game_dll(&scope);
+
+		DESCRIPTION.take();
+		api.hook_game_description(game_dll, binding(), describe)
+			.unwrap();
+		assert_eq!(described(harness, game_dll), c"the game".to_owned());
+
+		for description in [c"first", c"first", c"another, longer one"] {
+			DESCRIPTION.set(Some(description.to_owned()));
+			assert_eq!(described(harness, game_dll), description.to_owned());
+		}
+
+		DESCRIPTION.take();
+		assert_eq!(described(harness, game_dll), c"the game".to_owned());
+
+		assert!(matches!(
+			api.hook_game_description(game_dll, binding(), describe),
+			Err(HookError::AlreadyInstalled)
+		));
+	});
 }
 
 #[test]
@@ -79,6 +123,7 @@ fn each_game_dll_hook_installs_once() {
 /// factory exports from then on.
 fn game_dll(scope: &()) -> ServerGameDll<'_> {
 	let vtable = Vec::leak(vec![game_frame as GameFrame as *mut c_void; SLOTS]);
+	vtable[GET_GAME_DESCRIPTION.index()] = game_description as GetGameDescription as *mut c_void;
 
 	let object = Box::leak(Box::new(sys::IServerGameDLL {
 		vtable_: vtable.as_mut_ptr().cast(),
@@ -95,6 +140,10 @@ fn game_dll(scope: &()) -> ServerGameDll<'_> {
 	server
 		.server_game_dll()
 		.expect("the factory exports the mock")
+}
+
+unsafe extern "C" fn game_description(_this: *mut sys::IServerGameDLL) -> *const c_char {
+	c"the game".as_ptr()
 }
 
 unsafe extern "C" fn game_frame(_this: *mut sys::IServerGameDLL, simulating: bool) {

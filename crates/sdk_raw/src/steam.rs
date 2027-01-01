@@ -1,7 +1,9 @@
 //! The game server's half of the Steamworks API, as far as the game uses it
-//! to reach the Steam Game Coordinator (GC): `steam_api`'s exports, found at
-//! runtime so that no Steam library is linked, `ISteamClient` and
-//! `ISteamGameCoordinator`'s vtable slots, and the values of their headers.
+//! to reach the Steam Game Coordinator (GC), and as the engine describes the
+//! game to Steam: `steam_api`'s exports, found at runtime so that no Steam
+//! library is linked, the vtable slots of `ISteamClient`,
+//! `ISteamGameCoordinator` and `ISteamGameServer`, and the values of their
+//! headers.
 //!
 //! # Libraries
 //!
@@ -111,6 +113,12 @@ pub type SendMessageFn = unsafe extern "C" fn(
 	len: u32,
 ) -> EGCResults;
 
+/// `ISteamGameServer::SetGameDescription`: sets the description of the game
+/// that the server browser shows, which Steam copies.
+#[doc(alias("SetGameDescription"))]
+pub type SetGameDescriptionFn =
+	unsafe extern "C" fn(this: *mut ISteamGameServer, description: *const c_char);
+
 // `ISteamGameCoordinator` has three virtual functions, in this order, and no
 // destructor, so its slots are the same on both ABIs. TF2's 64-bit Windows
 // `steamclient64.dll` implements it with `CAdapterSteamGameCoordinator001`,
@@ -156,6 +164,11 @@ pub const GET_ISTEAM_GENERIC_INTERFACE_SLOT: usize = 12;
 #[doc(alias("IsMessageAvailable"))]
 pub const IS_MESSAGE_AVAILABLE_SLOT: usize =
 	offset_of!(ISteamGameCoordinatorVtable, is_message_available) / size_of::<usize>();
+
+/// `k_cbMaxGameServerGameDescription`, from `public/steam/matchmakingtypes.h`:
+/// the most bytes of a game description, including its terminator.
+#[doc(alias("k_cbMaxGameServerGameDescription"))]
+pub const MAX_GAME_DESCRIPTION: usize = 64;
 
 /// The names `steam_api` has: on Windows, and in 64-bit Linux servers.
 const LIBRARIES: &[&CStr] = cfg_select! {
@@ -209,6 +222,11 @@ pub const STEAM_CLIENT_LIBRARY: &str = cfg_select! {
 #[doc(alias("STEAMGAMECOORDINATOR_INTERFACE_VERSION"))]
 pub const STEAM_GAME_COORDINATOR_INTERFACE_VERSION: &CStr = c"SteamGameCoordinator001";
 
+/// `STEAMGAMESERVER_INTERFACE_VERSION`, from `public/steam/isteamgameserver.h`:
+/// the `ISteamGameServer` version [`ISteamGameServerVtable`] is of.
+#[doc(alias("STEAMGAMESERVER_INTERFACE_VERSION"))]
+pub const STEAM_GAME_SERVER_INTERFACE_VERSION: &CStr = c"SteamGameServer015";
+
 /// The game-server functions `steam_api` exports.
 #[derive(Clone, Copy)]
 struct GameServerApi {
@@ -247,6 +265,28 @@ pub struct ISteamGameCoordinatorVtable {
 
 	/// `RetrieveMessage`.
 	pub retrieve_message: RetrieveMessageFn,
+}
+
+/// `ISteamGameServer`, through which the engine describes the server to Steam.
+#[repr(C)]
+pub struct ISteamGameServer {
+	/// The pointer to the object's vtable.
+	pub vtable_: *const ISteamGameServerVtable,
+}
+
+/// The start of `ISteamGameServer`'s vtable, from
+/// `public/steam/isteamgameserver.h`. The interface declares no destructor and
+/// overloads nothing, so its slots are the same on both ABIs.
+#[repr(C)]
+pub struct ISteamGameServerVtable {
+	/// `InitGameServer`, which the engine calls through `steam_api`.
+	pub init_game_server: *const c_void,
+
+	/// `SetProduct`.
+	pub set_product: *const c_void,
+
+	/// `SetGameDescription`.
+	pub set_game_description: SetGameDescriptionFn,
 }
 
 /// The `steam_api` exports the process has loaded, kept once found.
@@ -329,6 +369,21 @@ pub unsafe fn find_or_create_game_server_interface(version: &CStr) -> Option<Non
 pub unsafe fn game_server_coordinator() -> Option<NonNull<ISteamGameCoordinator>> {
 	// SAFETY: As the caller promises.
 	unsafe { find_or_create_game_server_interface(STEAM_GAME_COORDINATOR_INTERFACE_VERSION) }
+		.map(NonNull::cast)
+}
+
+/// The game server's `ISteamGameServer`, or `None` while the game server is not
+/// running, or if `steam_api` is not loaded.
+///
+/// It lives until the game server shuts down; see the
+/// [module documentation](self).
+///
+/// # Safety
+///
+/// As for [`find_or_create_game_server_interface`].
+pub unsafe fn game_server() -> Option<NonNull<ISteamGameServer>> {
+	// SAFETY: As the caller promises.
+	unsafe { find_or_create_game_server_interface(STEAM_GAME_SERVER_INTERFACE_VERSION) }
 		.map(NonNull::cast)
 }
 

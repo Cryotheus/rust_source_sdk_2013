@@ -1,5 +1,5 @@
-//! Callbacks for each server frame, each level, and each message clients
-//! send, through Metamod's hooks and listeners.
+//! Callbacks for each server frame, each level, each message clients send, and
+//! the game's description, through Metamod's hooks and listeners.
 
 #[cfg(test)]
 #[path = "../tests/hooks/server.rs"]
@@ -19,16 +19,24 @@ use source_sdk_2013::net::incoming::{
 };
 
 use source_sdk_2013::raw::interfaces::server_game_dll::{
-	GAME_FRAME_SLOT, GameFrameFn as GameFrame, SET_SERVER_HIBERNATION_SLOT,
+	GAME_FRAME_SLOT, GET_GAME_DESCRIPTION_SLOT, GameFrameFn as GameFrame,
+	GetGameDescriptionFn as GetGameDescription, SET_SERVER_HIBERNATION_SLOT,
 	SetServerHibernationFn as SetServerHibernation, THINK_SLOT, ThinkFn as Think,
 };
 
 use source_sdk_2013::raw::net::incoming::ProcessMessageFn as ProcessMessage;
 use source_sdk_2013::{Server, ServerBinding};
-use std::cell::Cell;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::cell::{Cell, RefCell};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
+
+/// Describes the game in the game's place, or returns `None` to leave it to the
+/// game, when installed with [`MetamodApi::hook_game_description`].
+///
+/// It must not ask for the description itself, as with
+/// [`ServerGameDll::game_description`], which would call it again.
+pub type GameDescriptionFn = fn(server: Server<'_>) -> Option<CString>;
 
 /// Runs once per server frame: before the game's own frame when installed with
 /// [`MetamodApi::hook_game_frame`], and after it when installed with
@@ -57,6 +65,10 @@ pub type ServerThinkFn = fn(server: Server<'_>, final_tick: bool);
 /// `IServerGameDLL::GameFrame`, which runs the game's frame.
 const GAME_FRAME: VirtualFunction<GameFrame> = VirtualFunction::new(GAME_FRAME_SLOT);
 
+/// `IServerGameDLL::GetGameDescription`, which describes the game.
+const GET_GAME_DESCRIPTION: VirtualFunction<GetGameDescription> =
+	VirtualFunction::new(GET_GAME_DESCRIPTION_SLOT);
+
 /// `IServerGameDLL::SetServerHibernation`, which tells the game the server
 /// started or stopped hibernating.
 const SET_SERVER_HIBERNATION: VirtualFunction<SetServerHibernation> =
@@ -65,6 +77,11 @@ const SET_SERVER_HIBERNATION: VirtualFunction<SetServerHibernation> =
 /// `IServerGameDLL::Think`, which the engine calls once per frame, even
 /// without a level.
 const THINK: VirtualFunction<Think> = VirtualFunction::new(THINK_SLOT);
+
+static GAME_DESCRIPTION: DescriptionRoute = DescriptionRoute {
+	route: Route::new(),
+	returned: RefCell::new(None),
+};
 
 static GAME_FRAMES: Route<GameFrameFn> = Route::new();
 static GAME_FRAMES_POST: Route<GameFrameFn> = Route::new();
@@ -88,6 +105,51 @@ static NET_MESSAGES: Route<&'static dyn IncomingHandler, { IncomingKind::ALL.len
 	Route::new();
 
 static SERVER_THINKS: Route<ServerThinkFn> = Route::new();
+
+/// The callback that describes the game, and what it last returned, which the
+/// hook's caller reads after the call.
+struct DescriptionRoute {
+	route: Route<GameDescriptionFn>,
+	returned: RefCell<Option<CString>>,
+}
+
+impl Handler<GetGameDescription> for DescriptionRoute {
+	fn call(&self, call: &HookCall<'_, GetGameDescription>) -> HookAction<*const c_char> {
+		// An earlier hook, such as SourceMod's, described it.
+		if call.superseded() == Some(true) {
+			return HookAction::Ignore;
+		}
+
+		let Some(routed) = self.route.get() else {
+			return HookAction::Ignore;
+		};
+
+		let mut description = None;
+
+		with_server(routed.binding, |server| {
+			description = (routed.target)(server);
+		});
+
+		let Some(description) = description else {
+			return HookAction::Ignore;
+		};
+
+		// The string returned before stays while it is the same.
+		let mut returned = self.returned.borrow_mut();
+
+		if returned.as_ref() != Some(&description) {
+			*returned = Some(description);
+		}
+
+		match &*returned {
+			Some(returned) => HookAction::Supersede(returned.as_ptr()),
+			None => HookAction::Ignore,
+		}
+	}
+}
+
+// SAFETY: As for `Route`. The cell is never borrowed across a callback.
+unsafe impl Sync for DescriptionRoute {}
 
 /// Metamod's notifications about levels.
 #[derive(Debug, Clone, Copy, Default)]
@@ -240,6 +302,48 @@ struct Routed<T, const HOOKS: usize> {
 }
 
 impl MetamodApi<'_> {
+	/// Has `callback` describe the game in the game's place, each time something
+	/// asks for its description, which the server browser shows in its game
+	/// column.
+	///
+	/// This hooks `IServerGameDLL::GetGameDescription`, and skips the game's own
+	/// while the callback returns a description, which its caller must copy
+	/// before the next call. The engine asks as it starts the Steam game server,
+	/// just before the first map, and not again for later levels, so install it
+	/// while loading, and pass later changes to Steam with
+	/// [`SteamGameServer::set_game_description`]. The hook stops calling back
+	/// while the plugin is paused and when it unloads, and Metamod removes it
+	/// after unloading the plugin.
+	///
+	/// [`SteamGameServer::set_game_description`]: source_sdk_2013::steam::SteamGameServer::set_game_description
+	pub fn hook_game_description(
+		self,
+		game_dll: ServerGameDll<'_>,
+		binding: ServerBinding,
+		callback: GameDescriptionFn,
+	) -> Result<(), HookError> {
+		let route = &GAME_DESCRIPTION.route;
+
+		if route.installed(self) {
+			return Err(HookError::AlreadyInstalled);
+		}
+
+		let game_dll = NonNull::new(game_dll.as_ptr()).ok_or(HookError::InvalidArgument)?;
+
+		// SAFETY: As for `hook_game_dll`.
+		let hook = unsafe {
+			self.add_hook(
+				GET_GAME_DESCRIPTION,
+				HookTarget::instance(game_dll),
+				HookTiming::Pre,
+				&GAME_DESCRIPTION,
+			)
+		}?;
+
+		route.set([Some(hook)], binding, callback);
+		Ok(())
+	}
+
 	/// Calls `callback` once per server frame, before the game's own frame.
 	///
 	/// This hooks `IServerGameDLL::GameFrame`. The hook stops calling back while

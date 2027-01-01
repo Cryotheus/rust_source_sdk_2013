@@ -1,5 +1,14 @@
-//! The Steam Game Coordinator (GC), Valve's backend for items and matchmaking,
-//! as the game server reaches it through Steam.
+//! What the game server reaches through Steam: the Steam Game Coordinator (GC),
+//! Valve's backend for items and matchmaking, and how Steam lists the server.
+//!
+//! # The server's listing
+//!
+//! [`Server::steam_game_server`] returns the game server's `ISteamGameServer`,
+//! which answers the server browser's queries from what it was last told. The
+//! engine tells it the game's description only once, as it starts the Steam
+//! game server; [`SteamGameServer::set_game_description`] changes it later.
+//!
+//! # The coordinator
 //!
 //! [`Server::game_coordinator`] returns the game server's
 //! `ISteamGameCoordinator`, the very object the game sends its GC messages
@@ -29,7 +38,7 @@
 use crate::{NotThreadSafe, Server};
 use sdk_raw::steam as raw;
 use sdk_raw::util::{self, PinnedModule, rtti};
-use std::ffi::{CStr, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -125,6 +134,50 @@ impl GcResult {
 	}
 }
 
+/// The Steam game server, `ISteamGameServer`, for the scope of one callback.
+///
+/// Steam frees the object when the game server shuts down, and creates another
+/// when it starts again, so a handle is never kept past its callback.
+#[doc(alias("ISteamGameServer"))]
+#[derive(Debug, Clone, Copy)]
+pub struct SteamGameServer<'s> {
+	ptr: NonNull<raw::ISteamGameServer>,
+	_scope: PhantomData<&'s ()>,
+	_not_thread_safe: NotThreadSafe,
+}
+
+impl SteamGameServer<'_> {
+	/// The longest game description, in bytes, without its terminator.
+	#[doc(alias("k_cbMaxGameServerGameDescription"))]
+	pub const MAX_GAME_DESCRIPTION_LEN: usize = raw::MAX_GAME_DESCRIPTION - 1;
+
+	/// Sets the description of the game that the server browser shows in its
+	/// game column, such as `Team Fortress`. One longer than
+	/// [`Self::MAX_GAME_DESCRIPTION_LEN`] is cut there, between characters. An
+	/// empty one, which Steam does not allow, changes nothing.
+	///
+	/// Steam documents the description as fixed once the server logs on, which
+	/// the engine has it do right after describing the game.
+	#[doc(alias("SetGameDescription"))]
+	pub fn set_game_description(self, description: &CStr) {
+		let description = fit_description(description);
+
+		if description.is_empty() {
+			return;
+		}
+
+		// SAFETY: The object is live for 's, on the thread running the Steam game
+		// server, with the vtable of the version it was requested as. Steam copies
+		// the string.
+		unsafe {
+			((*(*self.ptr.as_ptr()).vtable_).set_game_description)(
+				self.ptr.as_ptr(),
+				description.as_ptr(),
+			);
+		}
+	}
+}
+
 /// The type of a GC message, its `EMsg` id, without the flag that marks a
 /// protobuf message.
 #[doc(alias("MsgType_t", "EMsg"))]
@@ -195,6 +248,33 @@ impl<'s> Server<'s> {
 			_not_thread_safe: PhantomData,
 		})
 	}
+
+	/// The Steam game server, or `None` while it is not running, such as before
+	/// the first map starts.
+	#[doc(alias("SteamGameServer"))]
+	pub fn steam_game_server(&self) -> Option<SteamGameServer<'s>> {
+		// SAFETY: As for `game_coordinator`.
+		let ptr = unsafe { raw::game_server() }?;
+
+		Some(SteamGameServer {
+			ptr,
+			_scope: PhantomData,
+			_not_thread_safe: PhantomData,
+		})
+	}
+}
+
+/// `description`, cut between characters to what Steam takes.
+fn fit_description(description: &CStr) -> CString {
+	let bytes = description.to_bytes();
+	let mut len = bytes.len().min(SteamGameServer::MAX_GAME_DESCRIPTION_LEN);
+
+	// A UTF-8 continuation byte is never the first left out.
+	while bytes.get(len).is_some_and(|byte| byte & 0xC0 == 0x80) && len > 0 {
+		len -= 1;
+	}
+
+	CString::new(&bytes[..len]).expect("a C string holds no NUL")
 }
 
 /// Whether `name`, a library's file name, is Steam's client library's.
@@ -206,5 +286,27 @@ fn is_steam_client(name: Option<&OsStr>) -> bool {
 	match cfg!(windows) {
 		true => name.eq_ignore_ascii_case(raw::STEAM_CLIENT_LIBRARY),
 		false => name == raw::STEAM_CLIENT_LIBRARY,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn descriptions_are_cut_between_characters() {
+		let fitted = |text: &str| {
+			fit_description(&CString::new(text).unwrap())
+				.into_string()
+				.unwrap()
+		};
+
+		let longest = "a".repeat(SteamGameServer::MAX_GAME_DESCRIPTION_LEN);
+
+		assert_eq!(fitted(&longest), longest);
+		assert_eq!(fitted(&format!("{longest}b")), longest);
+
+		// The last character would start in the limit and end past it.
+		assert_eq!(fitted(&format!("{}\u{20ac}", &longest[1..])), longest[1..]);
 	}
 }
