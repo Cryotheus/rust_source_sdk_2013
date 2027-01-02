@@ -42,6 +42,7 @@ use sdk_raw::tf2::game_rules::{
 
 use sdk_raw::tf2::game_rules::{TEAM_ROLE_ATTACKERS, TEAM_ROLE_DEFENDERS, TEAM_ROLE_NONE};
 use sdk_raw::util;
+use std::cell::Cell;
 use std::ffi::{CStr, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -764,13 +765,31 @@ fn proxy_entity<'s>(
 	server: Server<'s>,
 	class: ServerClass<'s>,
 ) -> Result<Entity<'s>, GameRulesError> {
-	let tools = server.server_tools()?;
+	thread_local! {
+		/// The one found last, which is the level's until the level shuts down,
+		/// as searching the level's entities for it takes its time. Its handle
+		/// finds nothing once it is gone.
+		static LAST: Cell<EntityHandle> = const { Cell::new(EntityHandle::INVALID) };
+	}
 
-	std::iter::successors(tools.find_by_class_name(None, PROXY_ENTITY), |&entity| {
+	let tools = server.server_tools()?;
+	let is_proxy = |entity: &Entity<'_>| {
+		entity.server_class() == Some(class) && !entity.is_marked_for_deletion()
+	};
+
+	if let Some(entity) = tools.entity_by_handle(LAST.get()).filter(is_proxy) {
+		return Ok(entity);
+	}
+
+	let entity = std::iter::successors(tools.find_by_class_name(None, PROXY_ENTITY), |&entity| {
 		tools.find_by_class_name(Some(entity), PROXY_ENTITY)
 	})
-	.find(|entity| entity.server_class() == Some(class) && !entity.is_marked_for_deletion())
-	.ok_or(GameRulesError::NoProxyEntity)
+	.find(is_proxy)
+	.ok_or(GameRulesError::NoProxyEntity)?;
+
+	LAST.set(entity.handle());
+
+	Ok(entity)
 }
 
 /// The property of `table` named `data.0` nesting the table named `data.1`

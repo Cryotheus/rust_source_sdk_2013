@@ -352,6 +352,12 @@ impl World {
 	}
 }
 
+/// `IServerTools::GetEntityList`, which gives none, so that no handle finds an
+/// entity.
+unsafe extern "C" fn entity_list(_: *mut sys::IServerTools) -> *mut sys::CGlobalEntityList {
+	null_mut()
+}
+
 /// Exports a game DLL whose server classes are [`SERVER_CLASSES`] with
 /// standard proxies, and tools that find [`ENTITIES`].
 fn export_interfaces() {
@@ -368,6 +374,7 @@ fn export_interfaces() {
 	let tools_vtable = unsafe {
 		mock_vtable::<sys::IServerTools__bindgen_vtable>(unexpected_call as *const (), |vtable| {
 			(&raw mut (*vtable).IServerTools_FindEntityByClassname).write(find_by_class_name);
+			(&raw mut (*vtable).IServerTools_GetEntityList).write(entity_list);
 		})
 	};
 
