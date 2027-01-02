@@ -300,8 +300,10 @@ impl<'s> GameRules<'s> {
 			.standard_send_proxies()
 			.ok_or(NetPropError::NoStandardProxies)?;
 
-		let class = dll
-			.server_class(PROXY_CLASS)
+		let known = known_proxy(server);
+
+		let class = known
+			.map_or_else(|| dll.server_class(PROXY_CLASS), Entity::server_class)
 			.ok_or(GameRulesError::UnexpectedTables)?;
 
 		let table = class
@@ -318,7 +320,7 @@ impl<'s> GameRules<'s> {
 
 		let (rules_prop, rules_table) = relocating(table, RULES_DATA, proxies)?;
 		let (round_rules_prop, round_rules_table) = relocating(base, ROUND_RULES_DATA, proxies)?;
-		let entity = proxy_entity(server, class)?;
+		let entity = known.map_or_else(|| proxy_entity(server, class), Ok)?;
 		let edict = entity.edict().ok_or(GameRulesError::NoProxyEntity)?;
 		let object = entity.as_ptr().cast::<c_void>().cast_const();
 
@@ -759,35 +761,37 @@ fn nested<'s>(table: SendTable<'s>, name: &CStr) -> Option<SendProp<'s>> {
 		.find(|prop| prop.kind() == PropKind::DataTable && prop.name() == name)
 }
 
+thread_local! {
+	/// The `tf_gamerules` entity found last, which is the level's until the
+	/// level shuts down. Its handle finds nothing once it is gone.
+	static PROXY: Cell<EntityHandle> = const { Cell::new(EntityHandle::INVALID) };
+}
+
+/// The live `tf_gamerules` entity [`proxy_entity`] found last, unless it is
+/// gone or being replaced, which spares searching the level's entities and the
+/// game's classes for it again.
+fn known_proxy(server: Server<'_>) -> Option<Entity<'_>> {
+	let entity = server.server_tools().ok()?.entity_by_handle(PROXY.get())?;
+	let is_proxy = entity.server_class()?.name() == PROXY_CLASS;
+
+	(is_proxy && !entity.is_marked_for_deletion()).then_some(entity)
+}
+
 /// The live `tf_gamerules` entity of `class`, skipping one a map's own is
 /// replacing.
 fn proxy_entity<'s>(
 	server: Server<'s>,
 	class: ServerClass<'s>,
 ) -> Result<Entity<'s>, GameRulesError> {
-	thread_local! {
-		/// The one found last, which is the level's until the level shuts down,
-		/// as searching the level's entities for it takes its time. Its handle
-		/// finds nothing once it is gone.
-		static LAST: Cell<EntityHandle> = const { Cell::new(EntityHandle::INVALID) };
-	}
-
 	let tools = server.server_tools()?;
-	let is_proxy = |entity: &Entity<'_>| {
-		entity.server_class() == Some(class) && !entity.is_marked_for_deletion()
-	};
-
-	if let Some(entity) = tools.entity_by_handle(LAST.get()).filter(is_proxy) {
-		return Ok(entity);
-	}
 
 	let entity = std::iter::successors(tools.find_by_class_name(None, PROXY_ENTITY), |&entity| {
 		tools.find_by_class_name(Some(entity), PROXY_ENTITY)
 	})
-	.find(is_proxy)
+	.find(|entity| entity.server_class() == Some(class) && !entity.is_marked_for_deletion())
 	.ok_or(GameRulesError::NoProxyEntity)?;
 
-	LAST.set(entity.handle());
+	PROXY.set(entity.handle());
 
 	Ok(entity)
 }

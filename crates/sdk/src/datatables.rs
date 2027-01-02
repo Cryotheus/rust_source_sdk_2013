@@ -1885,8 +1885,13 @@ mod lookups {
 	use super::{NetProp, NetPropError, SendProp, SendTable, StandardSendProxies, Storage};
 	use std::collections::HashMap;
 	use std::ffi::{CStr, CString};
+	use std::hash::{BuildHasherDefault, Hasher};
 	use std::ptr::NonNull;
 	use std::sync::{Mutex, PoisonError};
+
+	/// A map by addresses, which no one chooses, so they need no more than to be
+	/// spread: every read of a variable looks one up.
+	type AddressMap<K, V> = HashMap<K, V, BuildHasherDefault<AddressHasher>>;
 
 	/// How many names are kept for one table: more than the variables of any
 	/// class a plugin would look up by name.
@@ -1895,12 +1900,36 @@ mod lookups {
 	/// The names looked up in each table and what was found for them, by the
 	/// addresses of the table and of the standard proxies.
 	static RESOLVED: Mutex<
-		Option<HashMap<(usize, usize), Vec<(CString, Result<Found, NetPropError>)>>>,
+		Option<AddressMap<(usize, usize), Vec<(CString, Result<Found, NetPropError>)>>>,
 	> = Mutex::new(None);
 
 	/// How each property's variable is stored, by the addresses of the
 	/// standard proxies, of the property, and of its proxy.
-	static STORAGE: Mutex<Option<HashMap<(usize, usize, usize), Storage>>> = Mutex::new(None);
+	static STORAGE: Mutex<Option<AddressMap<(usize, usize, usize), Storage>>> = Mutex::new(None);
+
+	/// Multiplies each address into the hash, and moves the well mixed high bits
+	/// down, where the map picks its place by.
+	#[derive(Default)]
+	struct AddressHasher(u64);
+
+	impl Hasher for AddressHasher {
+		fn finish(&self) -> u64 {
+			self.0.rotate_left(26)
+		}
+
+		fn write(&mut self, bytes: &[u8]) {
+			for &byte in bytes {
+				self.write_usize(byte.into());
+			}
+		}
+
+		fn write_usize(&mut self, address: usize) {
+			self.0 = self
+				.0
+				.wrapping_add(address as u64)
+				.wrapping_mul(0xf135_7aea_2e62_a9c5);
+		}
+	}
 
 	/// Where a variable that a lookup found lives.
 	#[derive(Debug, Clone, Copy)]
