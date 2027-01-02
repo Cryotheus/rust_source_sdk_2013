@@ -5,6 +5,8 @@ use super::*;
 use crate::server::Module;
 use crate::test_support::interfaces::cvar::{mock_cvar, mock_var};
 use crate::test_support::server::{export, mock_server};
+use std::cell::UnsafeCell;
+use std::mem::MaybeUninit;
 use std::ptr::null_mut;
 
 #[test]
@@ -70,4 +72,60 @@ fn quietly_sets_the_flag_back_after_a_panic() {
 
 	assert!(panicked.is_err());
 	assert_eq!(var.flags(), CommandFlags::NOTIFY);
+}
+
+#[test]
+fn a_variable_is_kept_only_if_it_lies_in_the_modules_of_the_factories() {
+	/// A variable in this test binary, which holds the mock factories too, as
+	/// the engine and the game hold theirs.
+	struct Declared(UnsafeCell<MaybeUninit<sys::ConVar>>);
+
+	// SAFETY: Only this test's thread touches it.
+	unsafe impl Sync for Declared {}
+
+	static DECLARED: Declared = Declared(UnsafeCell::new(MaybeUninit::uninit()));
+
+	let scope = ();
+	let heap = mock_var(c"sv_heap", c"1", c"1", CommandFlags::empty(), null_mut());
+	let declared = DECLARED.0.get().cast::<sys::ConVar>();
+
+	// SAFETY: Both are valid for a whole variable, whose only reference to
+	// itself is its parent, set to the copy.
+	unsafe {
+		declared.copy_from_nonoverlapping(
+			mock_var(
+				c"sv_gravity",
+				c"800",
+				c"800",
+				CommandFlags::empty(),
+				null_mut(),
+			),
+			1,
+		);
+		(&raw mut (*declared).m_pParent).write(declared);
+	}
+
+	export(
+		Module::Engine,
+		sdk_raw::interfaces::cvar::VERSION,
+		mock_cvar(null_mut(), vec![declared, heap]),
+	);
+
+	for (name, var, kept) in [
+		(c"sv_gravity", declared, declared),
+		(c"sv_heap", heap, null_mut()),
+		(c"sv_missing", null_mut(), null_mut()),
+	] {
+		let stock = StockConVar::new(name);
+
+		// The second time, from what was kept.
+		for _ in 0..2 {
+			let found = stock
+				.find(mock_server(&scope))
+				.map_or(null_mut(), ConVar::as_ptr);
+
+			assert_eq!(found, var, "{name:?}");
+			assert_eq!(stock.kept.load(Ordering::Relaxed), kept, "{name:?}");
+		}
+	}
 }

@@ -8,13 +8,15 @@ use crate::NotThreadSafe;
 use crate::commands::{CommandBaseKind, CommandFlags, drop_payload};
 use crate::server::{Server, ServerBinding};
 use sdk_raw::util::cstr::{borrow_cstr, copy_cstr};
+use sdk_raw::util::{Module, ModuleKey};
 use sdk_raw::vcall;
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::iter::FusedIterator;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 /// The most entries [`Cvar::command_bases`] lists.
 const MAX_LISTED: usize = 1 << 16;
@@ -801,4 +803,85 @@ unsafe fn notify<'s>(
 			_not_thread_safe: PhantomData,
 		},
 	);
+}
+
+/// A console variable of the engine or the game, found by its name once and
+/// kept, for code that reads it every frame.
+///
+/// [`Cvar::find_var`] compares the name with every variable and command there
+/// is, thousands of them, each time. Where the one it finds belongs to the
+/// engine's or the game's module, which stay loaded for as long as a plugin
+/// does, this remembers it. A variable another plugin declared could go with
+/// that plugin, so it is looked up each time, and so is one that is missing,
+/// which may be registered later.
+///
+/// ```no_run
+/// # use source_sdk_2013::{Server, interfaces::cvar::StockConVar};
+/// static GRAVITY: StockConVar = StockConVar::new(c"sv_gravity");
+///
+/// fn gravity(server: Server<'_>) -> Option<f32> {
+///     GRAVITY.find(server).map(|var| var.float())
+/// }
+/// ```
+#[derive(Debug)]
+pub struct StockConVar {
+	name: &'static CStr,
+
+	/// The variable once found, or null. Only ever one whose own memory, and
+	/// that of the variable that holds its value, lie in the engine's or the
+	/// game's module.
+	kept: AtomicPtr<sys::ConVar>,
+}
+
+impl StockConVar {
+	/// The variable named `name`, ignoring case, not looked for yet.
+	pub const fn new(name: &'static CStr) -> Self {
+		Self {
+			name,
+			kept: AtomicPtr::new(ptr::null_mut()),
+		}
+	}
+
+	/// The variable, or `None` if none is registered under the name.
+	#[doc(alias("FindVar"))]
+	pub fn find<'s>(&self, server: Server<'s>) -> Option<ConVar<'s>> {
+		if let Some(kept) = NonNull::new(self.kept.load(Ordering::Relaxed)) {
+			// SAFETY: `kept` was registered, and lies in the engine's or the
+			// game's module, which stays loaded while plugins are, with the
+			// variable a static of its. The engine and the game unregister
+			// theirs only as they shut down, after every plugin is unloaded.
+			return Some(unsafe { ConVar::from_raw(kept) });
+		}
+
+		let found = server.cvar().ok()?.find_var(self.name)?;
+
+		if is_stock(server, found) {
+			self.kept.store(found.as_ptr(), Ordering::Relaxed);
+		}
+
+		Some(found)
+	}
+
+	/// The name it is looked up by.
+	pub const fn name(&self) -> &'static CStr {
+		self.name
+	}
+}
+
+/// Whether `var`, and the variable that holds its value, lie in the engine's
+/// or the game's module rather than in another plugin's or on the heap.
+fn is_stock(server: Server<'_>, var: ConVar<'_>) -> bool {
+	let modules = [server.engine_factory(), server.game_server_factory()].map(|factory| {
+		// SAFETY: `Server::new` keeps both modules loaded, and nothing is later
+		// loaded in their place while this crate is.
+		unsafe { ModuleKey::of(factory.as_raw() as usize) }
+			.ok()
+			.map(|key| key.base)
+	});
+
+	[var.as_ptr(), var.parent()].into_iter().all(|var| {
+		// SAFETY: Condition 5 of `Server::new` keeps the module that declared
+		// the variable loaded for `'s`.
+		unsafe { Module::at(var.addr()) }.is_ok_and(|module| modules.contains(&Some(module.base())))
+	})
 }
